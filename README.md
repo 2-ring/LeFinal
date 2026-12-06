@@ -82,7 +82,7 @@ server files to your Oscar account. Replace `YOUR_ID` with your Oscar username.
 
 ```bash
 python3.12 -m venv .venv
-.venv/bin/python -m pip install 'lerobot[core-scripts,feetech,remote]==0.7.0'
+.venv/bin/python -m pip install 'lerobot[core-scripts,feetech,remote]==0.7.0' 'transformers>=5.22,<5.23'
 export OSCAR_LOGIN=YOUR_ID@ssh.ccv.brown.edu
 ssh "$OSCAR_LOGIN" 'mkdir -p ~/lefinal-oscar'
 scp scripts/oscar/{setup.sh,serve.sh,so101.yaml} "$OSCAR_LOGIN:lefinal-oscar/"
@@ -103,5 +103,15 @@ one-hour GPU job. Keep that terminal open after it reports ready.
 In a second Mac terminal, run `.venv/bin/python scripts/rollout_molmo.py`.
 Check the stand and wrist views in Rerun, then type `/start` to move the arm
 or `/stop` to end the rollout. The default task is “Pick up the red roll of
-tape.” Pass `--task "your instruction"` to change it. Each run saves joint
-targets, camera pairs, and request timings under `data/live_red_object/`.
+tape.” Pass `--task "your instruction"` to change it.
+
+For operator-triggered Astra recovery with gripper-current feedback, set
+`OPENAI_API_KEY` in your local environment or `config.env` and launch:
+
+```bash
+.venv/bin/python scripts/rollout_molmo.py --coach without-demo --gripper-feedback current
+```
+
+Type `/stuck` to send recent stand and wrist views to Astra. Run logs stay
+under `data/live_red_object/`. See the [intervention instructions](docs/experiments.md)
+for trial controls, reference-video requirements, and feedback comparisons.

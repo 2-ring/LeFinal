@@ -16,7 +16,7 @@ from camera_ids import macos_camera_ids
 
 ROOT = Path(__file__).resolve().parent.parent
 KEYS = ("FOLLOWER_PORT", "LEADER_PORT", "FOLLOWER_ID", "LEADER_ID", "ROBOT_CAMERAS", "MACOS_CAMERA_IDS")
-ASSIGNMENT = re.compile(r"^\s*(?:export\s+)?(" + "|".join(KEYS) + r")\s*=")
+ASSIGNMENT = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 
 
 def read_value(text, key):
