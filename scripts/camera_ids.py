@@ -37,3 +37,11 @@ def resolve_cameras(cameras, saved_ids):
                              "or run python scripts/setup_config.py --cameras-only.")
         cameras[name]["index_or_path"] = devices.index(uid)
     return cameras
+
+
+if __name__ == "__main__":
+    try:
+        cameras = resolve_cameras(json.loads(sys.argv[1]), json.loads(sys.argv[2] or "{}"))
+        print(json.dumps(cameras, separators=(",", ":")))
+    except (OSError, ValueError, RuntimeError) as error:
+        sys.exit(str(error))

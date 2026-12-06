@@ -45,7 +45,7 @@ fi
 
 # Start the guided calibration for the selected arm.
 # Calibration files are stored in this arm's folder in the repository.
-exec python -m lerobot.calibrate \
+exec python "$ROOT/scripts/camera_preview.py" calibrate \
   "--$PREFIX.type=so101_$ROLE" \
   "--$PREFIX.port=$PORT" \
   "--$PREFIX.id=$ARM_ID" \

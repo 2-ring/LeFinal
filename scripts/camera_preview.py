@@ -4,13 +4,14 @@ import json
 import logging
 import os
 import socket
+import sys
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 from threading import Event, Thread
 
 from camera_ids import resolve_cameras
-from setup_config import read_value
+from setup_config import ROOT, read_value
 
 
 def configured_cameras(text):
@@ -76,3 +77,41 @@ def live_views(readers):
             yield
         finally:
             stopped.set()
+
+
+@contextmanager
+def extra_camera_views(cameras):
+    """Open cameras that the legacy calibration or recording loop doesn't own."""
+    import draccus
+    from lerobot.cameras import CameraConfig
+    from lerobot.cameras.opencv.camera_opencv import OpenCVCamera
+
+    with ExitStack() as stack:
+        readers = {}
+        for name, spec in cameras.items():
+            camera = OpenCVCamera(draccus.decode(CameraConfig, spec))
+            camera.connect()
+            stack.callback(camera.disconnect)
+            readers[name] = lambda cam=camera: cam.async_read(timeout_ms=1000)
+        with live_views(readers):
+            yield
+
+
+if __name__ == "__main__":
+    mode = sys.argv.pop(1)
+    if mode == "teleoperate":
+        cameras = json.loads(next(arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--robot.cameras=")))
+        from lerobot import teleoperate
+
+        with patch.object(teleoperate, "_init_rerun", lambda session_name: open_camera_viewer(session_name, cameras)):
+            teleoperate.main()
+    elif mode == "calibrate":
+        from lerobot.calibrate import main
+
+        cameras = configured_cameras((ROOT / "config.env").read_text())
+        if cameras:
+            open_camera_viewer("calibration", cameras)
+        with extra_camera_views(cameras):
+            main()
+    else:
+        sys.exit("Expected calibrate or teleoperate")

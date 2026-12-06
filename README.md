@@ -36,10 +36,14 @@ arm requested, then reconnect it to the same USB socket.
 For cameras, run the printed `open` command to inspect the preview images.
 Assign the follower-mounted camera to `wrist` and the external task camera to
 `stand`. Answer `n` to the camera question to run without cameras.
+On macOS, setup saves each selected camera's device ID. Teleoperation uses
+that ID to find the camera even if its OpenCV index changes. If you move a
+camera to a different USB port, rerun `python scripts/setup_config.py --cameras-only`.
 
 Setup saves `config.env` and starts guided calibration for any arm missing its
 calibration file. Follow the prompts to position and manually move each arm.
-Existing calibration files are reused.
+Existing calibration files are reused. During calibration, Rerun shows the configured
+wrist and stand cameras.
 
 ## 3. Teleoperate
 

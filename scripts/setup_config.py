@@ -246,7 +246,7 @@ def calibrate_missing_arms(settings):
         directory.mkdir(parents=True, exist_ok=True)
         print(f"\nNo {role} calibration found. Follow LeRobot's prompts to calibrate the arm.", flush=True)
         result = subprocess.run([
-            sys.executable, "-m", "lerobot.calibrate",
+            sys.executable, str(ROOT / "scripts" / "camera_preview.py"), "calibrate",
             f"--{prefix}.type=so101_{role}",
             f"--{prefix}.port={port}",
             f"--{prefix}.id={arm}",

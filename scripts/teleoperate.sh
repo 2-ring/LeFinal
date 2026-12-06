@@ -37,19 +37,7 @@ if [[ "${1:-}" != --no-cameras ]]; then
     echo "Run python scripts/setup_config.py --cameras-only to configure cameras, or use --no-cameras."
     exit 1
   fi
-  CAMERAS="$(python - "$ROBOT_CAMERAS" <<'PY'
-import json
-import sys
-
-try:
-    cameras = json.loads(sys.argv[1])
-except ValueError:
-    sys.exit("ROBOT_CAMERAS must contain valid JSON in config.env.")
-if not isinstance(cameras, dict):
-    sys.exit("ROBOT_CAMERAS must be a JSON object in config.env.")
-print(json.dumps(cameras, separators=(",", ":")))
-PY
-)"
+  CAMERAS="$(python "$ROOT/scripts/camera_ids.py" "$ROBOT_CAMERAS" "${MACOS_CAMERA_IDS:-}")"
   if [[ "$CAMERAS" != '{}' ]]; then
     DISPLAY_DATA=true
   fi
@@ -67,7 +55,7 @@ done
 
 # Start teleoperation: move the leader to control the follower.
 # Use the saved calibration files. Press Ctrl+C to stop.
-exec python -m lerobot.teleoperate \
+exec python "$ROOT/scripts/camera_preview.py" teleoperate \
   --robot.type=so101_follower \
   --robot.port="$FOLLOWER_PORT" \
   --robot.id="$FOLLOWER_ID" \
