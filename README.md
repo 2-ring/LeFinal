@@ -115,3 +115,34 @@ For operator-triggered Astra recovery with gripper-current feedback, set
 Type `/stuck` to send recent stand and wrist views to Astra. Run logs stay
 under `data/live_red_object/`. The [experiment notes](docs/experiments.md) cover
 the playback-length results, intervention controls, reference video, and gripper feedback modes.
+
+### Direct controller handoff
+
+Ordinary rollouts start with Molmo and include direct controller handoff. With the Oscar tunnel ready, launch a 60-second run:
+
+```bash
+.venv/bin/python scripts/rollout_molmo.py --duration 60
+```
+
+Set `OPENAI_API_KEY` in the shell or local `config.env` to use Astra.
+Type `/start` to begin with Molmo. Type `/astra` to give Astra direct control
+of the five arm joints and gripper. Type `/molmo` to resume Molmo from a
+fresh observation, or `/stop` to end the session. Switch as often as needed.
+While Molmo is running, type `/stuck` to hold at the next chunk boundary.
+Astra reviews recent stand and wrist views and gripper history, then prints one
+corrective prompt. Molmo executes it for up to 12 chunks before resuming the
+original task. The session clock continues during the request. Each correction
+is saved in its own subdirectory of the run folder.
+The default limit is 30 seconds, including inference waits and controller switches.
+Explicit `--handoff` selects an operator-ended run unless you supply a duration.
+Use `--no-handoff` for the original Molmo playback. Coaching and gripper-feedback
+experiments keep their existing session commands unless you explicitly select a compatible handoff mode.
+
+Astra sees both camera views, the task, measured joint angles and gripper opening.
+Each decision can move each arm joint anywhere within its calibrated range and set
+the gripper to any opening from 0 to 100%. Moves take half a second. The arm holds during inference.
+Astra is instructed to request a hold only when it observes that the task is complete.
+A completion hold or rejected reply leaves Astra selected and the arm holding.
+To retry, switch to Molmo and back. A revoked request can finish in the background
+but its reply is discarded. The next Astra request waits for that call to finish.
+Controller changes and Astra decisions appear in the run's `events.jsonl`.

@@ -3,9 +3,11 @@
 import argparse
 import csv
 import json
+import math
 import os
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -25,6 +27,7 @@ from lerobot.rollout.strategies.core import send_next_action
 from lerobot.scripts.lerobot_rollout import rollout
 
 import astra_coach
+from astra_control import AstraControl
 from camera_preview import configured_cameras, live_views, open_camera_viewer
 from setup_config import ROOT, read_value
 from gripper_feedback import GripperFeedback
@@ -102,10 +105,50 @@ def read_joint_observation(robot):
 class MeasuredRolloutConfig(BaseStrategyConfig):
     """Record each successful command, optionally alternating inference and motion."""
 
+    handoff: bool = False
     sequential: bool = False
     demo_video: str | None = None
     coach: str | None = None
     gripper_feedback: str | None = None
+
+
+class HandoffSession(InteractiveSession):
+    def __init__(self, strategy, ctx):
+        super().__init__(strategy, ctx)
+        self.strategy = strategy
+        self._commands["stuck"] = (self.flag_stall, "", "ask Astra for a corrective Molmo prompt")
+        for name in ("astra", "molmo"):
+            self._commands[name] = (self.select, "", f"give {name} direct control")
+
+    def flag_stall(self, cmd):
+        with self.strategy.stall_lock:
+            if not self.controller.running or self.strategy.recording is None or self.strategy.selection[0] != "molmo":
+                self._print("Use /stuck while Molmo is running.")
+                return
+            if not astra_coach.api_key():
+                self._print("Astra requires OPENAI_API_KEY in config.env or the shell.")
+                return
+            if self.strategy.stall.is_set():
+                self._print("A correction is already pending or in progress.")
+                return
+            self.strategy.recording.event("stuck")
+            self.strategy.stall.set()
+        self._print("Astra correction requested for the next chunk boundary.")
+
+    def select(self, cmd):
+        with self.strategy.stall_lock:
+            if self.strategy.recording is None or not self.controller.running:
+                self._print("Start a handoff run with /start first.")
+                return
+            if cmd.name == "astra" and not astra_coach.api_key():
+                self._print("Astra requires OPENAI_API_KEY in config.env or the shell.")
+                return
+            owner, generation = self.strategy.selection
+            if owner != cmd.name:
+                self.strategy.stall.clear()
+                self.strategy.selection = (cmd.name, generation + 1)
+                self.strategy.recording.event("handoff_requested", controller=cmd.name, generation=generation + 1)
+        self._print(f"Selected {cmd.name}.")
 
 
 class CoachSession(InteractiveSession):
@@ -139,6 +182,8 @@ class CoachSession(InteractiveSession):
 
 class MeasuredRollout(BaseStrategy):
     def setup(self, ctx):
+        self.selection = ("molmo", 0)
+        self.astra = AstraControl()
         self.stall = Event()
         self.stall_lock = Lock()
         self.recording = None
@@ -156,7 +201,51 @@ class MeasuredRollout(BaseStrategy):
         finally:
             super().teardown(ctx)
 
-    def run_sequential(self, ctx, folder, feedback, gripper_events):
+    def run_handoff(self, ctx, folder, feedback, gripper_events):
+        cfg = ctx.runtime.cfg
+        stop = ctx.runtime.shutdown_event
+        robot = ctx.hardware.robot_wrapper
+        engine = ctx.policy.inference
+        deadline = time.monotonic() + cfg.duration if cfg.duration else math.inf
+
+        def running():
+            if engine.failed:
+                raise RuntimeError(engine.failure_traceback)
+            return not stop.is_set() and time.monotonic() < deadline
+
+        while running():
+            selection = self.selection
+
+            def active():
+                return self.selection == selection and running()
+
+            def dispatch(send):
+                with self.stall_lock:
+                    if not active():
+                        return False
+                    send()
+                    return True
+
+            engine.pause()
+            self._require_interpolator().reset()
+            pose = read_joint_observation(robot)
+            if not dispatch(lambda: robot.send_action({k: pose[k] for k in ctx.data.ordered_action_keys})):
+                continue
+            owner, generation = selection
+            self.recording.event("controller_active", controller=owner, generation=generation)
+            print(f"Control: {owner}", flush=True)
+            if owner == "astra":
+                self.astra.run(robot, engine, read_joint_observation, active, dispatch, stop, cfg.fps,
+                               self.recording.event)
+            else:
+                self.handoff_instruction = None
+                self.run_sequential(ctx, folder, feedback, gripper_events, active=active, dispatch=dispatch)
+                if self.handoff_instruction:
+                    decorated, goal = self.handoff_instruction
+                    if decorated != goal and engine.task == decorated:
+                        engine.set_task(goal)
+
+    def run_sequential(self, ctx, folder, feedback, gripper_events, *, active=None, dispatch=None):
         engine = ctx.policy.inference
         robot = ctx.hardware.robot_wrapper
         cfg = ctx.runtime.cfg
@@ -167,11 +256,13 @@ class MeasuredRollout(BaseStrategy):
             raise ValueError("Sequential playback requires aligned chunks and one tick per action")
 
         def running():
+            if active is not None:
+                return active()
             if engine.failed:
                 raise RuntimeError(engine.failure_traceback)
             return not stop.is_set() and time.monotonic() < deadline
 
-        coaching = cfg.strategy.coach is not None
+        coaching = cfg.strategy.coach is not None or active is not None
         frames = astra_coach.AttemptFrames()
         goal = engine.task
         instruction = goal
@@ -196,10 +287,27 @@ class MeasuredRollout(BaseStrategy):
                     current = frames.at_stall(paused, robot.cameras)
                     recent = [(t - paused, kind, value) for t, kind, value in gripper_events
                               if 0 <= paused - t <= astra_coach.HISTORY_SECONDS]
-                    subgoal = astra_coach.request_correction(current, self.reference, folder,
-                                                            self.recording.event, goal=goal, gripper=recent)
-                    if stop.is_set():
-                        return
+                    correction_dir = folder
+                    if active is not None:
+                        correction_dir = folder / f"correction-{time.monotonic_ns()}"
+                        correction_dir.mkdir()
+                    task_at_pause = engine.task
+                    worker = ThreadPoolExecutor(max_workers=1)
+                    try:
+                        reply = worker.submit(astra_coach.request_correction, current, self.reference,
+                                              correction_dir, self.recording.event, goal=goal, gripper=recent)
+                        while not reply.done():
+                            if stop.is_set() or (active is not None and not active()):
+                                return
+                            stop.wait(0.02)
+                        if stop.is_set() or (active is not None and not active()):
+                            return
+                        if engine.task != task_at_pause:
+                            self.stall.clear()
+                            continue
+                        subgoal = reply.result()
+                    finally:
+                        worker.shutdown(wait=False, cancel_futures=True)
                     print(f"Astra subgoal: {subgoal}", flush=True)
                     awaiting_first_action = True
                 remaining = RECOVERY_CHUNKS
@@ -212,7 +320,7 @@ class MeasuredRollout(BaseStrategy):
             if not running():
                 return
             obs = robot.get_observation()
-            instruction = f"Overall goal: {goal}\nCurrent subgoal: {subgoal}" if subgoal else goal
+            instruction = f"Current subgoal: {subgoal}" if subgoal else goal
             if feedback is not None:
                 instruction = feedback.instruction(instruction)
             if instruction != engine.task and not engine.set_task(instruction):
@@ -220,6 +328,8 @@ class MeasuredRollout(BaseStrategy):
             # LeRobot builds a complete observation for local dispatch. Reuse
             # this chunk's images and refresh the joint measurements each tick.
             chunk_images = {name: obs[name] for name in robot.cameras}
+            if active is not None:
+                self.handoff_instruction = (instruction, goal)
             engine.notify_observation(ctx.processors.robot_observation_processor(obs))
             # Aligned scheduling accepts a given capture only once. Withhold the
             # next snapshot until playback is finished and the arm is held again.
@@ -238,8 +348,15 @@ class MeasuredRollout(BaseStrategy):
                 if coaching and remaining is None:
                     frames.observe(tick, robot.cameras)
                 processed = ctx.processors.robot_observation_processor(obs)
-                if send_next_action(processed, obs, ctx, interpolator) is None:
-                    raise RuntimeError("Sequential playback interrupted at the dispatch gate")
+
+                def send_tick():
+                    if send_next_action(processed, obs, ctx, interpolator) is None:
+                        raise RuntimeError("Sequential playback interrupted at the dispatch gate")
+
+                if dispatch is None:
+                    send_tick()
+                elif not dispatch(send_tick):
+                    return
                 if awaiting_first_action:
                     self.recording.event("first_subgoal_action_sent")
                     awaiting_first_action = False
@@ -249,6 +366,10 @@ class MeasuredRollout(BaseStrategy):
             if remaining is not None:
                 remaining -= 1
                 if not remaining:
+                    if active is not None:
+                        subgoal = remaining = None
+                        self.stall.clear()
+                        continue
                     print("Recovery budget reached. Score the trial with /placed, /lift (lift only), or /miss.", flush=True)
                     return
 
@@ -267,10 +388,14 @@ class MeasuredRollout(BaseStrategy):
         coach = ctx.runtime.cfg.strategy.coach
         mode = ctx.runtime.cfg.strategy.gripper_feedback
         feedback = GripperFeedback(mode) if mode else None
-        if coach or feedback:
+        handoff = ctx.runtime.cfg.strategy.handoff
+        if coach or feedback or handoff:
             self.trial_folder = folder
             trial = dict(condition=coach or f"molmo-{mode}", task=ctx.policy.inference.task,
                          gripper_feedback=mode, recovery_chunks=RECOVERY_CHUNKS)
+            if handoff:
+                trial = dict(condition="handoff", task=ctx.policy.inference.task, model=astra_coach.MODEL,
+                             gripper_feedback=mode, duration_s=ctx.runtime.cfg.duration or None)
             if coach:
                 trial.update(model=astra_coach.MODEL, corrected_chunks=RECOVERY_CHUNKS)
             (folder / "trial.json").write_text(json.dumps(trial))
@@ -280,7 +405,7 @@ class MeasuredRollout(BaseStrategy):
 
         def read_positions():
             observation = observe()
-            if coach:
+            if coach or handoff:
                 gripper_events.append((time.monotonic(), "measured", observation["gripper.pos"]))
             measured.update((joint, observation[joint]) for joint in joints)
             return observation
@@ -288,7 +413,7 @@ class MeasuredRollout(BaseStrategy):
         def record_command(requested):
             nonlocal any_arm_clipped
             applied = send(requested)
-            if coach and "gripper.pos" in applied:
+            if (coach or handoff) and "gripper.pos" in applied:
                 gripper_events.append((time.monotonic(), "target", applied["gripper.pos"]))
             limited = [j for j in joints if abs(requested[j] - applied[j]) > 1e-4]
             any_arm_clipped += any(j != "gripper.pos" for j in limited)
@@ -310,9 +435,17 @@ class MeasuredRollout(BaseStrategy):
                 patch.object(robot, "send_action", record_command),
             ):
                 with self.stall_lock:
+                    self.stall.clear()
+                    self.selection = ("molmo", 0)
                     self.recording = recording
                 try:
-                    if ctx.runtime.cfg.strategy.sequential:
+                    if handoff:
+                        try:
+                            self.run_handoff(ctx, folder, feedback, gripper_events)
+                        finally:
+                            pose = read_joint_observation(robot)
+                            robot.send_action({k: pose[k] for k in ctx.data.ordered_action_keys})
+                    elif ctx.runtime.cfg.strategy.sequential:
                         self.run_sequential(ctx, folder, feedback, gripper_events)
                     else:
                         super().run(ctx)
@@ -343,7 +476,7 @@ class MeasuredRollout(BaseStrategy):
 DEFAULT_TASK = "Pick up the red roll of tape."
 
 
-def rollout_config(task=DEFAULT_TASK, *, sequential=False, coach=None, gripper_feedback=None, demo_video=None):
+def rollout_config(task=DEFAULT_TASK, *, handoff=False, duration=None, sequential=False, coach=None, gripper_feedback=None, demo_video=None):
     settings = (ROOT / "config.env").read_text()
     cameras = {}
     for name, specification in configured_cameras(settings).items():
@@ -353,7 +486,7 @@ def rollout_config(task=DEFAULT_TASK, *, sequential=False, coach=None, gripper_f
     if set(cameras) != {"stand", "wrist"}:
         raise ValueError("Set both stand and wrist cameras in config.env")
     return RolloutConfig(
-        strategy=MeasuredRolloutConfig(sequential=sequential or bool(coach or gripper_feedback),
+        strategy=MeasuredRolloutConfig(handoff=handoff, sequential=handoff or sequential or bool(coach or gripper_feedback),
                                        coach=coach, gripper_feedback=gripper_feedback, demo_video=demo_video),
         robot=SO101FollowerConfig(
             port=read_value(settings, "FOLLOWER_PORT"),
@@ -375,7 +508,7 @@ def rollout_config(task=DEFAULT_TASK, *, sequential=False, coach=None, gripper_f
         },
         task=task,
         fps=30,
-        duration=30,
+        duration=duration if duration is not None else (0 if handoff else 30),
         interactive=True,
         return_to_initial_position=False,
     )
@@ -383,6 +516,9 @@ def rollout_config(task=DEFAULT_TASK, *, sequential=False, coach=None, gripper_f
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--handoff", action=argparse.BooleanOptionalAction, default=None,
+                        help="Enable direct /astra and /molmo control (default for ordinary rollouts)")
+    parser.add_argument("--duration", type=float, help="Wall-clock seconds (default: 30, or operator-ended with explicit --handoff)")
     parser.add_argument("--task", help="Override the default rollout or coaching task")
     parser.add_argument("--sequential", action="store_true", help="Hold for inference, then play up to 16 actions")
     parser.add_argument("--gripper-feedback", choices=["current", "position", "off"], default="off",
@@ -391,6 +527,12 @@ if __name__ == "__main__":
                         help="Astra coaching on /stuck (default: off)")
     parser.add_argument("--demo-video", help="1920 × 1080 pickup reference video for --coach with-demo")
     args = parser.parse_args()
+    if args.duration is not None and (not math.isfinite(args.duration) or args.duration <= 0):
+        parser.error("--duration must be a finite positive number")
+    if args.handoff and args.coach != "off":
+        parser.error("Choose --handoff for direct control or --coach for the /stuck recovery experiment")
+    if args.handoff and not astra_coach.api_key():
+        parser.error("--handoff requires OPENAI_API_KEY in config.env or the shell")
     if args.task is None:
         args.task = DEFAULT_TASK if args.coach == "off" else astra_coach.TASK
     if bool(args.demo_video) != (args.coach == "with-demo"):
@@ -403,15 +545,22 @@ if __name__ == "__main__":
         parser.error("Astra coaching requires OPENAI_API_KEY in config.env or the shell; use --coach off for Molmo only")
     if coach == "with-demo" and args.task.strip() != astra_coach.TASK:
         parser.error("--coach with-demo requires the default task for the pickup reference")
-    config = rollout_config(args.task.strip(), sequential=args.sequential, coach=coach, gripper_feedback=feedback, demo_video=args.demo_video)
+    handoff = args.handoff if args.handoff is not None else not (coach or feedback)
+    duration = 30 if args.duration is None and args.handoff is None else args.duration
+    config = rollout_config(args.task.strip(), handoff=handoff, duration=duration, sequential=args.sequential, coach=coach, gripper_feedback=feedback, demo_video=args.demo_video)
     print(f"Task: {config.task}", flush=True)
     print(f"Molmo gripper feedback: {args.gripper_feedback} | Astra coaching: {args.coach}", flush=True)
     if coach:
         print("Type /stuck during a run to send stand and wrist views to Astra.", flush=True)
-    print(f"Duration: {config.duration}s | Max relative target: {config.robot.max_relative_target}", flush=True)
+    if handoff:
+        print("Use /stuck for a corrective Molmo prompt, /astra or /molmo to switch control, /stop to end.", flush=True)
+    duration_label = f"{config.duration}s" if config.duration else "operator-ended"
+    print(f"Duration: {duration_label} | Max relative target: {config.robot.max_relative_target}", flush=True)
     if coach or feedback:
         prompt_budget()  # Load the pinned tokenizer before connecting the robot.
     with ExitStack() as stack:
-        if coach or feedback:
+        if handoff:
+            stack.enter_context(patch("lerobot.scripts.lerobot_rollout.InteractiveSession", HandoffSession))
+        elif coach or feedback:
             stack.enter_context(patch("lerobot.scripts.lerobot_rollout.InteractiveSession", CoachSession))
         rollout(config)

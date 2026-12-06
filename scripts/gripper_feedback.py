@@ -66,5 +66,5 @@ class GripperFeedback:
         reading = f"Gripper current (raw): {latest[3]}" if self.mode == "current" else f"Gripper open: {latest[2]:.0f}%"
         instruction = f"{goal}\n{reading}"
         if budget.count(instruction) >= LIMIT:
-            raise ValueError("Goal and subgoal exceed Molmo's prompt budget with the latest gripper reading; shorten the instruction")
+            raise ValueError("Instruction exceeds Molmo's prompt budget with the latest gripper reading; shorten the instruction")
         return instruction

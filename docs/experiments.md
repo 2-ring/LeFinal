@@ -23,9 +23,8 @@ For the demo condition, supply a 1920 × 1080 stand-camera pickup video with the
 Reset the arm, red object, and clear plastic bin to matched starting positions between trials. Type
 `/start`, then `/stuck` when progress stalls. At the next chunk boundary the arm
 holds position while Astra sees up to four stand/wrist pairs from the two seconds ending at the pause. The last pair shows the paused pose. The same window includes timestamped gripper commands and measured openings in percent. The
-demo condition adds six stand-camera reference images of the pickup phase. Molmo receives the
-original instruction labeled “Overall goal” and Astra’s immediate movement
-instruction labeled “Current subgoal” on every recovery chunk, for up
+demo condition adds six stand-camera reference images of the pickup phase. Astra sees the original goal. Molmo receives Astra’s immediate movement
+instruction labeled “Current subgoal” as its task on every recovery chunk, for up
 to 12 chunks of 16 actions (6.4 seconds of commanded motion at 30 Hz), with a
 30-second wall-clock limit starting after Astra replies. Score `/placed` once the robot releases the red object inside the clear plastic bin.
 Score `/lift` for a lift only, or `/miss` if neither occurred. Use `/stop`
@@ -59,10 +58,10 @@ begin. Each chunk includes the goal and up to four gripper readings, oldest firs
 last sent opening, measured opening, and raw STS3215 Present_Current counts.
 Opening percentages in the prompt are rounded to whole numbers. The CSV retains timestamps and full precision. The first target can be unknown. Samples use the rollout video clock and are
 collected at least 150 ms apart. After Astra replies, each recovery request
-also includes its subgoal. The client uses the deployment tokenizer to keep the full
+uses Astra’s correction in place of the original goal. The client uses the deployment tokenizer to keep the full
 sequence below 576 valid tokens. Older readings are dropped first. A long instruction
-can fall back to just the newest current value; a goal and subgoal too long even for
-that are rejected locally. The request log includes the full valid-token count. Inspect `gripper_feedback.csv` for sensor samples
+can fall back to just the newest current value; an instruction too long even for
+that is rejected locally. The request log includes the full valid-token count. Inspect `gripper_feedback.csv` for sensor samples
 and `camera_pairs/requests.jsonl` for the actual instructions.
 
 For a Molmo-only comparison, use `--coach off --task "Pick up the red object and place it in the clear plastic bin."` in both trials. Select

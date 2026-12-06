@@ -103,7 +103,7 @@ def record_policy_views(client, folder, recording, initial_task, *, check_budget
                 raise
             finished = time.perf_counter()
             record.update(duration_ms=(finished - started) * 1000, status="ok")
-            if initial_task is not None and not logged_subgoal and "\nCurrent subgoal: " in record["task"]:
+            if initial_task is not None and not logged_subgoal and record["task"].startswith("Current subgoal: "):
                 recording.event("molmo_first_subgoal_request", at=started, task=record["task"],
                                 request_id=record["request_id"], result_time_s=finished - recording.start)
                 logged_subgoal = True
