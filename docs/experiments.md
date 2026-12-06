@@ -1,5 +1,13 @@
 # MolmoAct2 experiment notes
 
+## December 3, 2026 · Red tape pickup
+
+Basic MolmoAct2 approached the roll with both playback lengths. Across six completed trials, **8 and 16 targets between camera updates each produced 0 lifts in 3 attempts**. Sixteen targets gave the closer approach in the first pair, but that advantage did not repeat consistently.
+
+In the closest 16-target trial, the fingertips reached the near rim in the wrist view. In the closest 8-target trial, they aligned with the roll opening. In both, the commanded gripper opening barely changed near the tape. The clearest baseline finding is that Molmo could approach the tape with either setting, while a secure grasp remained the limiting step.
+
+[Trial counts](experiment-runs.csv)
+
 ## Astra coaching at a human-flagged stall
 
 Set `OPENAI_API_KEY` in the project’s local `config.env` using the API project

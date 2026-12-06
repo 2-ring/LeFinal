@@ -113,5 +113,5 @@ For operator-triggered Astra recovery with gripper-current feedback, set
 ```
 
 Type `/stuck` to send recent stand and wrist views to Astra. Run logs stay
-under `data/live_red_object/`. See the [intervention instructions](docs/experiments.md)
-for trial controls, reference-video requirements, and feedback comparisons.
+under `data/live_red_object/`. The [experiment notes](docs/experiments.md) cover
+the playback-length results, intervention controls, reference video, and gripper feedback modes.
