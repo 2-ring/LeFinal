@@ -5,6 +5,8 @@ vla_max_seconds = 20        # bound on one VLA attempt at a sub-goal
 astra_max_seconds = 180     # bound on one Astra demonstration
 reset_max_seconds = 120     # bound on one Astra object-reset task
 proposer_effort = "low"     # reasoning effort for proposing sub-goals and pointing at objects
+max_same_subgoal_failures = 2  # after this many consecutive failures of one sub-goal the proposer must choose a
+                               # different one; proposing it again stops the task loop
 
 [geometry]                  # judging.geometry tolerances (metres)
 above_xy_tolerance_m = 0.03     # "above X": gripper within this of X in the table plane

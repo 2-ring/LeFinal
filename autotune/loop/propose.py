@@ -23,7 +23,7 @@ Choose the single next sub-goal, using EXACTLY one of these sentence forms:
   lift the <object>
   place the <object> on the <target>    (or: place the <object> in the <target>)
 Use object names as you see them; known names: {known}.
-If the task is already complete in the images, set "done": true.
+{repeats}If the task is already complete in the images, set "done": true.
 Answer in JSON: {{"done": false, "subgoal": "<sentence>", "reason": "<one sentence>", "success_check": "<what you would look for>"}}"""
 
 
@@ -59,6 +59,30 @@ def check_spec(goal: SubGoal, cfg: LoopConfig) -> dict:
     return {"check": goal.kind, "object": goal.obj}
 
 
+def failing_streak(history: list[dict]) -> tuple[str | None, int]:
+    """The sub-goal that failed most recently and how many times in a row it has failed (latest first)."""
+    if not history or history[-1].get("success"):
+        return None, 0
+    text, count = history[-1].get("subgoal"), 0
+    for h in reversed(history):
+        if h.get("success") or h.get("subgoal") != text:
+            break
+        count += 1
+    return text, count
+
+
+def repeat_note(history: list[dict], cap: int) -> str:
+    """A prompt line steering the proposer away from a sub-goal that keeps failing."""
+    text, count = failing_streak(history)
+    if not text:
+        return ""
+    if count >= cap:
+        return (f"\"{text}\" has failed {count} times in a row (the limit). Do NOT propose it again: choose a "
+                "different sub-goal or approach (another object, a different target, or an intermediate step).\n")
+    return (f"\"{text}\" just failed. Only retry it if the images suggest it can work now; otherwise choose a "
+            "different approach.\n")
+
+
 def history_lines(history: list[dict]) -> str:
     if not history:
         return "  (none yet)"
@@ -70,7 +94,8 @@ def propose(task: str, images: dict, history: list[dict], cfg: LoopConfig, ask=N
     if ask is None:
         from autotune.policies.vlm.ask import ask_json as ask
     known = ", ".join(spec.names[0] if spec.names else spec.key.replace("_", " ") for spec in cfg.objects)
-    prompt = PROMPT.format(task=task, history=history_lines(history), known=known)
+    prompt = PROMPT.format(task=task, history=history_lines(history), known=known,
+                           repeats=repeat_note(history, cfg.max_same_subgoal_failures))
     answer = {}
     for _ in range(2):
         answer = ask(prompt, images, effort=cfg.proposer_effort)

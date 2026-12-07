@@ -46,6 +46,9 @@ async def main(args) -> int:
                     print(f"[cycle {n}] {summary.get('subgoal', '')} -> {outcome}", flush=True)
                     if outcome == "task_done" or args.dry_run or not args.until_done:
                         break
+                    if outcome == "retry_cap":
+                        print(f"Stopping: {summary.get('reason')}.", flush=True)
+                        break
                     if outcome == "reset_failed":
                         print("Stopping: the scene could not be restored for a demo.", flush=True)
                         break

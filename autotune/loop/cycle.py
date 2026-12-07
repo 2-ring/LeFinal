@@ -11,6 +11,8 @@
    data), a human is asked once for anything out of reach, the arm returns to the snapshot joints, and
    the restored scene is checked against the snapshot.
 6. Astra demonstrates the same sub-goal from the restored start (controller "astra"), judged the same way.
+A sub-goal that has failed max_same_subgoal_failures times in a row is steered away from in the
+proposal; if it is proposed (or given) again the cycle stops with outcome "retry_cap" before any motion.
 Every phase is appended to the run's attempts.jsonl with the cycle number. A dry run proposes,
 snapshots and runs the VLA in dry-run mode (no motion), then stops before reset and demo.
 """
@@ -26,7 +28,7 @@ from autotune.judging.verifier import verify as vlm_verify_default
 from autotune.loop import config as loop_config
 from autotune.loop import reset, scene, snapshot
 from autotune.loop.attempt import attempt
-from autotune.loop.propose import check_spec, propose
+from autotune.loop.propose import check_spec, failing_streak, propose
 from autotune.loop.vocabulary import SubGoal, parse
 
 
@@ -101,6 +103,13 @@ async def run_cycle(session, task: str, *, vla, astra, reset_controller, subgoal
     log.append("attempts.jsonl", {"phase": "proposal", **tag, **proposal})
     print(f"[cycle {cycle}] sub-goal: {goal.text}", flush=True)
     summary["subgoal"] = goal.text
+    failed, count = failing_streak(history or [])
+    if failed == goal.text and count >= cfg.max_same_subgoal_failures:
+        reason = (f"\"{goal.text}\" failed {count} times in a row (max_same_subgoal_failures = "
+                  f"{cfg.max_same_subgoal_failures}) and was proposed again; stopping the task")
+        log.append("attempts.jsonl", {"phase": "task_stopped", **tag, "subgoal": goal.text, "reason": reason})
+        print(f"[cycle {cycle}] {reason}", flush=True)
+        return _finish(log, {**summary, "outcome": "retry_cap", "reason": reason})
 
     # 2. SNAPSHOT (an object the arm is holding is located at the gripper, not projected onto the table)
     fixes = await locate_scene(obs, goal.objects, held_objects(history or []), robot, cfg, ask)

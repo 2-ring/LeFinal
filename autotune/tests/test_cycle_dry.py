@@ -59,7 +59,7 @@ class NoMotion:
         raise AssertionError("a dry run must not reach the demo or reset")
 
 
-def run(tmp_path, tool, subgoal=None, vlm_says=False, seen=None, cfg=None):
+def run(tmp_path, tool, subgoal=None, vlm_says=False, seen=None, cfg=None, history=None):
     log = RunLog("put the block on the plate", ["vla", "astra"], ["stand", "wrist"], root=tmp_path)
     session = Session(FakeRobot(tool), None, log, {})
 
@@ -69,7 +69,7 @@ def run(tmp_path, tool, subgoal=None, vlm_says=False, seen=None, cfg=None):
         return Verdict(vlm_says, "vlm decided", "none")
 
     summary = asyncio.run(run_cycle(session, "put the block on the plate", vla=DryVLA(), astra=NoMotion(),
-                                    reset_controller=NoMotion(), subgoal=subgoal, dry_run=True, ask=fake_ask,
+                                    reset_controller=NoMotion(), subgoal=subgoal, history=history, dry_run=True, ask=fake_ask,
                                     vlm_verify=vlm, cfg=cfg))
     phases = [json.loads(line) for line in (log.dir / "attempts.jsonl").read_text().splitlines()]
     return summary, phases, log
@@ -105,3 +105,33 @@ def test_the_vlm_decides_with_geometry_as_evidence(tmp_path):
     (tmp_path / "yes").mkdir()
     summary, phases, _ = run(tmp_path / "yes", tool=(0.40, -0.05, 0.10), subgoal=goal, vlm_says=True)
     assert summary["outcome"] == "vla_succeeded"                                      # VLM said yes
+
+
+def test_a_sub_goal_that_keeps_failing_stops_the_task(tmp_path):
+    failed = {"subgoal": "grasp the purple block", "by": "astra", "success": False}
+    summary, phases, _ = run(tmp_path, tool=(0.30, -0.05, 0.20), history=[failed, failed])
+    assert summary["outcome"] == "retry_cap" and "2 times in a row" in summary["reason"]
+    assert [p["phase"] for p in phases] == ["proposal", "task_stopped", "cycle"]      # stopped before any attempt
+    (tmp_path / "once").mkdir()
+    summary, _, _ = run(tmp_path / "once", tool=(0.30, -0.05, 0.20), history=[failed])
+    assert summary["outcome"] == "dry_run_stopped_before_reset"                       # one failure: retry allowed
+    (tmp_path / "between").mkdir()
+    done = {"subgoal": "grasp the purple block", "by": "vla", "success": True}
+    summary, _, _ = run(tmp_path / "between", tool=(0.30, -0.05, 0.20), history=[failed, done, failed])
+    assert summary["outcome"] == "dry_run_stopped_before_reset"                       # not consecutive
+
+
+def test_the_proposer_is_told_to_change_approach():
+    from autotune.loop import config as loop_config
+    from autotune.loop.propose import propose
+    prompts = []
+
+    def ask(prompt, images, effort="low"):
+        prompts.append(prompt)
+        return {"done": False, "subgoal": "lift the purple block", "reason": "", "success_check": ""}
+
+    failed = {"subgoal": "move the open gripper above the purple block", "by": "astra", "success": False}
+    propose("t", {}, [failed, failed], loop_config.load(), ask)
+    assert "failed 2 times in a row" in prompts[0] and "Do NOT propose it again" in prompts[0]
+    propose("t", {}, [], loop_config.load(), ask)
+    assert "in a row" not in prompts[1] and "just failed" not in prompts[1]
