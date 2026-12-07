@@ -7,12 +7,16 @@ import numpy as np
 
 def render(run: Path) -> Path:
     z = np.load(run / "clean" / "timeline.npz")
+    if len(z["t_ns"]) == 0:
+        raise SystemExit(f"{run}: the cleaned timeline is empty (no motion kept)")
     out = run / "clean" / "episode.mp4"
     writer = None
     t0 = z["t_ns"][0]
     for i in range(len(z["t_ns"])):
         stand = cv2.imread(str(run / str(z["frame_stand"][i])))
         wrist = cv2.imread(str(run / str(z["frame_wrist"][i])))
+        if stand is None or wrist is None:
+            raise FileNotFoundError(f"missing frame at tick {i} in {run}")
         h = 360
         stand = cv2.resize(stand, (int(stand.shape[1] * h / stand.shape[0]), h))
         wrist = cv2.resize(wrist, (int(wrist.shape[1] * h / wrist.shape[0]), h))

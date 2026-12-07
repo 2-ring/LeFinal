@@ -9,4 +9,6 @@ profile = "autotune/robot/station/so101.toml"
 # name = V4L2 device (by-id paths survive re-plugging). cam0/cam1 order for policies: stand, wrist.
 stand = "/dev/v4l/by-id/usb-icSpring_icspring_camera_202404160005-video-index0"
 wrist = "/dev/v4l/by-id/usb-icSpring_icspring_camera-video-index0"
+
+[camera_settings]
 wrist_fps = 15                      # the wrist camera reports interval 0/1 until set

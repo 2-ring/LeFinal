@@ -10,7 +10,7 @@ PROFILE="$ROOT/$(setting station profile)"
 WORK="${RUA_WORK_DIR:-$ROOT/$(setting station work_dir)}"
 STAND="$(setting cameras stand)"
 WRIST="$(setting cameras wrist)"
-WRIST_FPS="$(setting cameras wrist_fps)"
+WRIST_FPS="$(setting camera_settings wrist_fps)"
 URL="$(setting station url)"
 
 station_pid() { ps -eo pid,args | awk '$2 ~ /(^|\/)rua$/ && $3=="serve" {print $1}' | head -1; }

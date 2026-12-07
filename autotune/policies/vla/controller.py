@@ -6,10 +6,10 @@ convert LeRobot degrees/percent to RUA radians/opening -> stream the steps at 30
 enforces joint limits, tracking and trips on every goal; a background feeder resends the
 current goal while the next chunk is being computed, so the stream does not lapse (stream.py).
 
-Safety (config/vla.toml): refuse without the wrist camera; reject a chunk whose first played
-step is far from the current target (MolmoAct2 can jump 30-70 deg from unfamiliar poses);
-clamp every step; cap the stream's joint speed. dry_run builds observations and converts
-actions but streams nothing.
+Safety (config/vla.toml, safety.py): the attempt stops if a camera is unavailable (observe raises);
+chunks that are non-finite, too stale, or whose first played step is far from the commanded or
+measured pose are not played (MolmoAct2 can jump 30-70 deg from unfamiliar poses); every step is
+clamped below RUA's stream speed cap. dry_run observes, infers and converts but streams nothing.
 """
 
 from __future__ import annotations

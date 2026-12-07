@@ -265,7 +265,7 @@ Gotchas we hit:
 - **Leave the `uvcvideo` quirks at default** (`4294967295`). The bandwidth quirk (128)
   truncates the wrist camera's frames into green stripes.
 - **Wrist camera frame interval.** It reports 0/1, which RUA rejects; the station script sets
-  15 fps (`wrist_fps` in `autotune/config/robot.toml`). Re-plugging the camera resets it.
+  15 fps (`camera_settings.wrist_fps` in `autotune/config/robot.toml`). Re-plugging the camera resets it.
 - **Enable fails with "startup hold goals differ"** when the shoulder rests one step past
   its calibrated `range_min` (e.g. after folding the arm by hand). Lift the upper arm a
   few degrees and retry.

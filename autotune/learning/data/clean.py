@@ -98,9 +98,24 @@ def intervals(mask: np.ndarray, t: np.ndarray) -> list[tuple[int, int]]:
     return out
 
 
+class MissingRecording(FileNotFoundError):
+    pass
+
+
 def clean(run: Path, fps: int = FPS) -> dict:
+    run = Path(run)
+    if not list(run.glob("controller-*.jsonl")):
+        raise MissingRecording(f"{run}: no controller-*.jsonl (the controller trace slice); was the run recorded "
+                               "with a station whose traces folder RunLog could see?")
+    for needed in ("state.jsonl", "frames.jsonl"):
+        if not (run / needed).exists():
+            raise MissingRecording(f"{run}: no {needed}; the session recorder did not run")
     t_j, q_meas, q_cmd = load_trace(run)
+    if len(t_j) < 2:
+        raise MissingRecording(f"{run}: the controller trace slice is empty")
     state = [s for s in load_jsonl(run / "state.jsonl") if s.get("gripper_opening") is not None]
+    if not state:
+        raise MissingRecording(f"{run}: state.jsonl has no gripper readings")
     t_g = np.array([s["t_ns"] for s in state]); g = np.array([s["gripper_opening"] for s in state])
     gripper_command, n_gripper_commands = commanded_gripper(run, t_g, g)
     frames = load_jsonl(run / "frames.jsonl")

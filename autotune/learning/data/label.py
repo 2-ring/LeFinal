@@ -62,8 +62,16 @@ def label(run: Path, judge: bool = True) -> dict:
                          "ticks": [int(ticks[0]), int(ticks[-1])] if len(ticks) else None,
                          "n_ticks": int(len(ticks)), "robot_result": robot_result_summary(action["text"]),
                          "is_error": action["is_error"]})
+    live = [a for a in load_jsonl(run / "attempts.jsonl")] if (run / "attempts.jsonl").exists() else []
+    for seg in segments:  # a VLA segment is one whole attempt: reuse the verdict judged live
+        for a in live:
+            if (a.get("controller") == seg["controller"] and a.get("goal") == seg["subgoal"]
+                    and abs(a.get("started_ns", 0) - seg["start_ns"]) < 1e8 and (a.get("verdict") or {}).get("success") is not None):
+                seg["verdict"], seg["verdict_source"] = a["verdict"], "live"
     if judge:
         for seg in segments:
+            if seg.get("verdict_source") == "live":
+                continue
             before = {c: nearest_frame(frames, c, seg["start_ns"], True) for c in ("stand", "wrist")}
             after = {c: nearest_frame(frames, c, seg["end_ns"] + SETTLE_NS, False) for c in ("stand", "wrist")}
             cameras = [c for c in before if before[c] and after[c]]

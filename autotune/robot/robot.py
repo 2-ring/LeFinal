@@ -28,7 +28,7 @@ from autotune.paths import STAND_CALIBRATION, robot_config
 from autotune.robot.recording.runlog import RunLog
 from autotune.robot.units import Units
 
-CAMERAS = tuple(k for k in robot_config()["cameras"] if k != "wrist_fps")  # ("stand", "wrist")
+CAMERAS = tuple(robot_config()["cameras"])  # ("stand", "wrist"): cam0, cam1 for the policies
 
 
 PARK_TOLERANCE_RAD = 0.06  # arm joints must be this close to RUA's rest pose before torque is released
@@ -86,10 +86,13 @@ class Robot:
         async with StationClient() as station:
             yield cls(station, await station.resolve_arm_name(None), cameras)
 
+    async def _arm_state(self):
+        return await self.station.arm(self.arm).state()
+
     async def check(self) -> list[str]:
         """Problems that should stop a run (empty list = ready). No motion."""
         problems = []
-        arm = (await self.station.state()).arms[0]
+        arm = await self._arm_state()
         if mode(arm) in ("disconnected", "faulted"):
             problems.append(f"arm is {arm.mode} (USB or servo power?)")
         if arm.active_trip:
@@ -112,7 +115,7 @@ class Robot:
 
     async def observe(self) -> Observation:
         """Arm state and the latest frame of every camera. Raises if a camera is unavailable."""
-        arm = (await self.station.state()).arms[0]
+        arm = await self._arm_state()
         images, times = {}, {}
         for camera in self.cameras:
             frame = await self.station.camera_jpeg(camera)

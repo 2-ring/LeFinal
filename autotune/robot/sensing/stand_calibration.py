@@ -66,6 +66,7 @@ async def _stand_image(station) -> np.ndarray:
 
 async def collect() -> Path:
     from hebbian_rua import StationClient
+    from autotune.robot.robot import mode
     from hebbian_rua.client.contract.station_api import PreviewRefused, ProjectedPoseOutcome, QuaternionOrientation
     from hebbian_rua.client.station_client import WorldPositionMeters
 
@@ -74,7 +75,7 @@ async def collect() -> Path:
     rows = []
     async with StationClient() as station:
         arm = station.arm(await station.resolve_arm_name(None))
-        if (await arm.state()).mode != "holding":
+        if mode(await arm.state()) != "holding":
             print("enable:", (await arm.enable()).outcome)
         async with station.holding_lease("stand camera calibration") as lease:
             mover = lease.arm(arm.name)

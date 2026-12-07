@@ -36,6 +36,13 @@ def contiguous_runs(ticks: np.ndarray, t_ns: np.ndarray, fps: int = FPS) -> list
     return [run for run in np.split(ticks, gaps) if len(run)]
 
 
+def read_frame(path: Path) -> np.ndarray:
+    bgr = cv2.imread(str(path))
+    if bgr is None:
+        raise FileNotFoundError(f"cannot read frame {path}")
+    return bgr
+
+
 def policy_image(bgr: np.ndarray) -> np.ndarray:
     """Whole view -> 224x224 RGB, as in training and rollout_molmo.policy_image."""
     return cv2.resize(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), (SIZE, SIZE), interpolation=cv2.INTER_AREA)
@@ -43,6 +50,11 @@ def policy_image(bgr: np.ndarray) -> np.ndarray:
 
 def export(runs: list[Path], name: str, only_success: bool = False, min_ticks: int = 10,
            controller: str | None = None) -> Path:
+    if not runs:
+        raise SystemExit("no runs given")
+    for r in runs:
+        if not (Path(r) / "clean" / "segments.json").exists():
+            raise SystemExit(f"{r}: not labelled yet (run process_run / learning.data.label first)")
     root = SHARDS / name
     if root.exists():
         raise SystemExit(f"{root} exists; choose another name")
@@ -69,7 +81,7 @@ def export(runs: list[Path], name: str, only_success: bool = False, min_ticks: i
                     continue
                 for i in ticks:
                     frame = {"observation.state": state[i], "action": action[i], "task": seg["subgoal"]}
-                    frame |= {k: policy_image(cv2.imread(str(run / str(z[col][i])))) for k, col in CAMERAS.items()}
+                    frame |= {k: policy_image(read_frame(run / str(z[col][i]))) for k, col in CAMERAS.items()}
                     dataset.add_frame(frame)
                 dataset.save_episode()
                 columns["observation.state"].append(state[ticks]); columns["action"].append(action[ticks])
@@ -80,6 +92,8 @@ def export(runs: list[Path], name: str, only_success: bool = False, min_ticks: i
                 print(f"episode {len(provenance) - 1}: {'OK  ' if ok else 'FAIL'} {seg['subgoal']}"
                       f"{f' (part {part + 1})' if part else ''} ({len(ticks)} frames)", flush=True)
     dataset.finalize()
+    if not provenance:
+        raise SystemExit(f"no segments matched the filters; {root} has no episodes")
     stats = {}
     for key, chunks in columns.items():
         x = np.concatenate(chunks)

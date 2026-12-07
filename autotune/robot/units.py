@@ -35,6 +35,11 @@ class Units:
     def load(cls, profile: Path = PROFILE, calibration_dir: Path = FOLLOWER_CALIBRATION_DIR) -> "Units":
         feetech = tomllib.loads(Path(profile).read_text())["feetech"]
         cal = json.loads((Path(calibration_dir) / f"{feetech['calibration_ids']['arm']}.json").read_text())
+        # The conversion below assumes RUA's joint signs are all +1 and LeRobot's drive_mode is 0.
+        if any(sign != 1 for sign in feetech.get("joint_signs", [1] * 5)):
+            raise ValueError(f"units: joint_signs {feetech['joint_signs']} unsupported (expected all 1)")
+        if any(cal[j].get("drive_mode", 0) != 0 for j in (*JOINTS, "gripper")):
+            raise ValueError("units: a calibrated motor has drive_mode != 0, which this conversion does not handle")
         return cls(tuple(feetech.get("joint_offsets_radians", [0.0] * 5)), feetech.get("gripper_offset_radians", 0.0),
                    tuple((cal[j]["range_min"] + cal[j]["range_max"]) / 2 for j in JOINTS),
                    (cal["gripper"]["range_min"], cal["gripper"]["range_max"]))

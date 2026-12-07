@@ -20,10 +20,14 @@ import time
 from pathlib import Path
 
 
-def _jpeg(data) -> tuple[bytes, int | None]:
+def _jpeg(data) -> tuple[bytes, int | None, int | None]:
+    """(jpeg, capture time, retrieval-window midpoint) in Unix ns; either time may be None."""
     if isinstance(data, (bytes, bytearray)):
-        return bytes(data), None
-    return getattr(data, "jpeg", b""), getattr(data, "captured_at_unix_ns", None)
+        return bytes(data), None, None
+    captured = getattr(data, "captured_at_unix_ns", None)
+    window = getattr(data, "retrieved_between_unix_seconds", None)
+    retrieved = int(sum(window) / 2 * 1e9) if window else None
+    return getattr(data, "jpeg", b""), int(captured) if captured else None, retrieved
 
 
 class SessionRecorder:
@@ -70,13 +74,16 @@ class SessionRecorder:
         while True:
             started = time.monotonic()
             try:
-                jpeg, captured = _jpeg(await self.station.camera_jpeg(camera))
-                captured = captured or time.time_ns()
-                if captured != last and jpeg:
-                    last = captured
-                    name = f"frames/{camera}/{captured}.jpg"
+                jpeg, captured, retrieved = _jpeg(await self.station.camera_jpeg(camera))
+                key = captured if captured is not None else hash(jpeg)  # new frame = new capture time (or new bytes)
+                if jpeg and key != last:
+                    last = key
+                    t_ns = captured or retrieved or time.time_ns()
+                    source = "captured" if captured else ("retrieved" if retrieved else "polled")
+                    name = f"frames/{camera}/{t_ns}.jpg"
                     await asyncio.to_thread((self.folder / name).write_bytes, jpeg)
-                    self._line("frames.jsonl", {"camera": camera, "t_ns": captured, "file": name, "bytes": len(jpeg)})
+                    self._line("frames.jsonl", {"camera": camera, "t_ns": t_ns, "t_source": source, "file": name,
+                                                "bytes": len(jpeg)})
                     self.counts[f"frames_{camera}"] += 1
             except asyncio.CancelledError:
                 raise
