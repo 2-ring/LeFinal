@@ -1,0 +1,6 @@
+# VLA-first improvement loop (autotune.loop) — not implemented yet; these are the intended knobs.
+
+[attempts]
+vla_max_seconds = 20        # bound on one VLA attempt at a sub-goal
+vla_retries = 1             # extra VLA attempts before Astra takes over
+astra_max_seconds = 180     # bound on one Astra takeover/demonstration
