@@ -63,10 +63,12 @@ def label(run: Path, judge: bool = True) -> dict:
                          "n_ticks": int(len(ticks)), "robot_result": robot_result_summary(action["text"]),
                          "is_error": action["is_error"]})
     live = [a for a in load_jsonl(run / "attempts.jsonl")] if (run / "attempts.jsonl").exists() else []
-    for seg in segments:  # a VLA segment is one whole attempt: reuse the verdict judged live
+    # An attempt is one sub-goal: every segment of the same controller inside an attempt's time span
+    # inherits the verdict judged live for that attempt (geometric where defined), instead of being re-judged.
+    for seg in segments:
         for a in live:
-            if (a.get("controller") == seg["controller"] and a.get("goal") == seg["subgoal"]
-                    and abs(a.get("started_ns", 0) - seg["start_ns"]) < 1e8 and (a.get("verdict") or {}).get("success") is not None):
+            if (a.get("controller") == seg["controller"] and (a.get("verdict") or {}).get("success") is not None
+                    and a.get("started_ns", 0) - 1e8 <= seg["start_ns"] <= a.get("finished_ns", 0) + 1e8):
                 seg["verdict"], seg["verdict_source"] = a["verdict"], "live"
     if judge:
         for seg in segments:
