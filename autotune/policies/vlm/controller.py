@@ -42,6 +42,8 @@ def with_subgoal(spec: RobotToolSpec) -> RobotToolSpec:
 class AstraTools(rua_agent.AgentRobotTools):
     camera_model: CameraModel | None = None
     log: RunLog | None = None
+    controller_name: str = "astra"  # tag on every logged action ("reset" for scene resets)
+    forced_subgoal: str | None = None  # if set, every sequence is labelled with this (Astra's own wording kept in data)
 
     @property
     def tools(self) -> list[RobotToolSpec]:
@@ -83,17 +85,22 @@ class AstraTools(rua_agent.AgentRobotTools):
         now = time.time_ns()
         for result in ordered:
             started, finished = spans.get(result.call.call_id, (now, now))
-            self.log.action(name=result.call.name, subgoal=subgoals.get(result.call.call_id), started_ns=started,
-                            finished_ns=finished, text=result.text, is_error=result.is_error,
-                            arguments=result.call.arguments, data=result.data, controller="astra")
+            own = subgoals.get(result.call.call_id)
+            label = self.forced_subgoal if (self.forced_subgoal and result.call.call_id in subgoals) else own
+            data = {"result": result.data, "astra_subgoal": own} if self.forced_subgoal and own else result.data
+            self.log.action(name=result.call.name, subgoal=label, started_ns=started, finished_ns=finished,
+                            text=result.text, is_error=result.is_error, arguments=result.call.arguments,
+                            data=data, controller=self.controller_name)
         return ordered
 
 
 class AstraController:
-    name = "astra"
-
-    def __init__(self, model: str = MODEL, effort: str | None = None, max_turns: int = 60) -> None:
-        self.model, self.effort, self.max_turns = model, effort, max_turns
+    def __init__(self, model: str = MODEL, effort: str | None = None, max_turns: int = 60, name: str = "astra",
+                 label_with_goal: bool = False) -> None:
+        """name tags everything this controller does ("reset" for scene resets, excluded from training).
+        label_with_goal labels every sequence with the attempt's goal (a demo of one sub-goal)."""
+        self.model, self.effort, self.max_turns, self.name = model, effort, max_turns, name
+        self.label_with_goal = label_with_goal
 
     async def attempt(self, session: Session, goal: str, max_seconds: float | None = None) -> AttemptResult:
         """Astra works toward `goal` until it calls finish, a fault stops it, or the bounds run out.
@@ -105,7 +112,7 @@ class AstraController:
             report, stopped_by, turn = await self._run(session, goal, deadline)
         except Exception as error:
             report, stopped_by = f"{type(error).__name__}: {error}", "error"
-        print(f"[astra] {report}", flush=True)
+        print(f"[{self.name}] {report}", flush=True)
         return AttemptResult(self.name, goal, started_ns, time.time_ns(), report, stopped_by,
                              {"turns": turn, "model": self.model})
 
@@ -116,7 +123,8 @@ class AstraController:
         robot, log = session.robot, session.log
         tools = AstraTools(session.station, session.lease, session.arm, robot.cameras).map_tools(
             filter_sequence_actions(lambda action: action != "joints"))
-        tools.log, tools.camera_model = log, robot.camera_model
+        tools.log, tools.camera_model, tools.controller_name = log, robot.camera_model, self.name
+        tools.forced_subgoal = goal if self.label_with_goal else None
         instructions = (rua_agent.REFERENCE_INSTRUCTIONS + "Robot context: " + json.dumps(await tools.context())
                         + (INSTRUCTIONS if robot.camera_model else ""))
         adapter = OpenAIRobotTools(tools)

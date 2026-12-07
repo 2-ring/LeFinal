@@ -1,8 +1,8 @@
 """The VLA-first improvement loop.
 
-Built: `attempt(session, controller, goal, max_seconds)` -> AttemptResult with a verdict (attempt.py).
-To be built: `await run_subgoal(robot, session, goal) -> list[AttemptResult]` applying the
-retry/takeover rule from config/loop.toml, and `run_task(...)` over Astra-proposed sub-goals.
+Built: `attempt(session, controller, goal, max_seconds, judge=..., tags=...)` (attempt.py) and one
+sub-goal cycle `run_cycle(session, task, vla=, astra=, reset_controller=)` (cycle.py).
+To be built: chaining cycles over a whole task and handing shards to background fine-tuning.
 """
 
 from autotune.loop.attempt import attempt

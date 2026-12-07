@@ -1,0 +1,89 @@
+"""A dry-run cycle end to end with no robot, no VLM and no Molmo server: real orchestration,
+real calibration geometry and run-folder writing; fakes for the robot, the VLM answers and the VLA."""
+import asyncio
+import json
+import time
+
+import numpy as np
+
+from autotune.judging.verifier import Verdict
+from autotune.loop.cycle import run_cycle
+from autotune.policies.controller import AttemptResult
+from autotune.robot.recording.runlog import RunLog
+from autotune.robot.robot import Observation, Session
+from autotune.robot.sensing.camera_model import CameraModel
+
+CAMERA = CameraModel.load()
+BLOCK = np.array([0.30, -0.05, 0.035])
+PLATE = np.array([0.25, 0.15, 0.015])
+
+
+class FakeRobot:
+    cameras = ["stand", "wrist"]
+    camera_model = CAMERA
+
+    def __init__(self, tool):
+        self.tool = tool
+
+    async def observe(self):
+        image = np.zeros((720, 1280, 3), np.uint8)
+        return Observation(time.time_ns(), np.array([0.0, -1.6, 1.6, 0.2, 0.2]), 0.9,
+                           {"stand": image, "wrist": image}, {"stand": time.time_ns()}, self.tool)
+
+
+def fake_ask(prompt, images, effort="low"):
+    if "planning a robot arm" in prompt:
+        return {"done": False, "subgoal": "grasp the purple block", "reason": "block first", "success_check": "held"}
+    objects = []
+    for name, xyz in (("purple block", BLOCK), ("green plate", PLATE)):
+        if name in prompt:
+            u, v = CAMERA.project(xyz[None])[0]
+            objects.append({"name": name, "visible": True, "x_px": float(u), "y_px": float(v)})
+    return {"objects": objects}
+
+
+class DryVLA:
+    name = "vla"
+    cfg = type("Cfg", (), {"deployment": "lefinal-so101"})()
+
+    async def attempt(self, session, goal, max_seconds=None):
+        t = time.time_ns()
+        return AttemptResult("vla", goal, t, time.time_ns(), "2 chunks, 0 streamed steps (dry run)", "time_limit",
+                             {"dry_run": True})
+
+
+class NoMotion:
+    name = "astra"
+
+    async def attempt(self, session, goal, max_seconds=None):
+        raise AssertionError("a dry run must not reach the demo or reset")
+
+
+def run(tmp_path, tool, subgoal=None):
+    log = RunLog("put the block on the plate", ["vla", "astra"], ["stand", "wrist"], root=tmp_path)
+    session = Session(FakeRobot(tool), None, log, {})
+    summary = asyncio.run(run_cycle(session, "put the block on the plate", vla=DryVLA(), astra=NoMotion(),
+                                    reset_controller=NoMotion(), subgoal=subgoal, dry_run=True, ask=fake_ask,
+                                    vlm_verify=lambda *a, **k: Verdict(False, "vlm: not held", "none")))
+    phases = [json.loads(line) for line in (log.dir / "attempts.jsonl").read_text().splitlines()]
+    return summary, phases, log
+
+
+def test_dry_cycle_proposes_snapshots_and_stops_before_reset(tmp_path):
+    summary, phases, log = run(tmp_path, tool=(0.30, -0.05, 0.20))
+    assert [p["phase"] for p in phases] == ["proposal", "snapshot", "vla_attempt", "reset", "demo", "cycle"]
+    assert phases[0]["subgoal"] == "grasp the purple block" and phases[0]["check"]["check"] == "grasp"
+    located = phases[1]["objects"]["purple block"]
+    assert located["visible"] and np.allclose(located["xyz"], BLOCK, atol=1e-6)
+    assert (log.dir / "snapshots" / "cycle1-start.json").exists()
+    assert phases[2]["checkpoint"] == "lefinal-so101" and phases[2]["verdict"]["source"] == "vlm"  # no gripper command
+    assert phases[3]["skipped"] == "dry run" and summary["outcome"] == "dry_run_stopped_before_reset"
+
+
+def test_geometry_decides_above_and_skips_reset_on_success(tmp_path):
+    summary, phases, _ = run(tmp_path, tool=(0.305, -0.05, 0.10), subgoal="move the open gripper above the purple block")
+    assert phases[0]["source"] == "given"
+    vla = next(p for p in phases if p["phase"] == "vla_attempt")
+    assert vla["verdict"]["source"] == "geometry" and vla["verdict"]["success"] is True
+    assert vla["verdict"]["vlm"]["success"] is False            # the VLM disagreed; geometry wins
+    assert summary["outcome"] == "vla_succeeded" and "reset" not in [p["phase"] for p in phases]

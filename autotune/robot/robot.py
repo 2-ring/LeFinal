@@ -51,6 +51,7 @@ class Observation:
     gripper: float                  # RUA opening, 0 closed .. 1 open
     images: dict[str, np.ndarray]   # camera -> BGR image
     image_t_ns: dict[str, int] = field(default_factory=dict)
+    tool: tuple[float, float, float] | None = None  # RUA tool pose position (gripper_frame_link), metres
 
     def lerobot_state(self, units: Units) -> np.ndarray:
         """(6,) LeRobot midpoint degrees + gripper percent, as in the MolmoAct2 training data."""
@@ -126,8 +127,9 @@ class Robot:
         sampled = int(getattr(sampled, "root", sampled) or time.time_ns())
         if not arm.measured_joints:
             raise RobotNotReady(f"no joint feedback (arm is {mode(arm)})")
+        tool = tuple(float(c) for c in arm.tool.position) if getattr(arm, "tool", None) else None
         return Observation(sampled, np.array(arm.measured_joints, float),
-                           float(arm.gripper_opening), images, times)
+                           float(arm.gripper_opening), images, times, tool)
 
     async def enable(self) -> None:
         arm = self.station.arm(self.arm)

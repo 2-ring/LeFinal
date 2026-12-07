@@ -4,16 +4,21 @@ Each sub-goal segment becomes one LeRobot episode whose task is the sub-goal tex
 format of scripts/prepare_diverse_molmo.py:
   observation.images.cam0 = stand, cam1 = wrist: 224x224 RGB, whole view, INTER_AREA
   observation.state / action: 5 joints in LeRobot midpoint degrees + gripper percent, 30 fps
-Also writes train_norm.json (per-feature stats, the trainer's normalisation input) and
-segments.json (provenance and verdict per episode).
+Also writes train_norm.json (per-feature stats, the trainer's normalisation input),
+segments.json (provenance and verdict per episode) and manifest.json (the shard's id, filters,
+source runs and segments) so the shard can be synced to the trainer as one unit.
 
-Usage: .venv/bin/python -m autotune.learning.data.export --name NAME [--only-success] [--controller astra|vla] RUN [RUN ...]
+Which segments: by default only Astra demonstrations ("astra"); VLA attempts are tagged and can be
+added with controllers=("astra", "vla"); scene resets (controller "reset") are never exported.
+
+Usage: .venv/bin/python -m autotune.learning.data.export --name NAME [--only-success] [--controllers astra,vla] RUN [RUN ...]
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+from datetime import datetime
 from pathlib import Path
 
 import cv2
@@ -48,8 +53,11 @@ def policy_image(bgr: np.ndarray) -> np.ndarray:
     return cv2.resize(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), (SIZE, SIZE), interpolation=cv2.INTER_AREA)
 
 
+EXCLUDED_CONTROLLERS = {"reset"}  # scene resets are never training data
+
+
 def export(runs: list[Path], name: str, only_success: bool = False, min_ticks: int = 10,
-           controller: str | None = None) -> Path:
+           controllers: tuple[str, ...] = ("astra",)) -> Path:
     if not runs:
         raise SystemExit("no runs given")
     for r in runs:
@@ -74,7 +82,7 @@ def export(runs: list[Path], name: str, only_success: bool = False, min_ticks: i
             verdict = seg.get("verdict") or {}
             ok = verdict.get("success") is True
             source = seg.get("controller", "astra")
-            if (only_success and not ok) or (controller and source != controller):
+            if (only_success and not ok) or source not in controllers or source in EXCLUDED_CONTROLLERS:
                 continue
             for part, ticks in enumerate(contiguous_runs(np.where(segment_of_tick == seg["index"])[0], z["t_ns"])):
                 if len(ticks) < min_ticks:
@@ -104,6 +112,15 @@ def export(runs: list[Path], name: str, only_success: bool = False, min_ticks: i
     (root / "segments.json").write_text(json.dumps({"fps": FPS, "units": "midpoint degrees; gripper percent",
                                                     "cameras": {"cam0": "stand", "cam1": "wrist"},
                                                     "episodes": provenance}, indent=2))
+    (root / "manifest.json").write_text(json.dumps({
+        "shard": name, "created": datetime.now().isoformat(timespec="seconds"), "format": "lerobot",
+        "robot_type": "so101_follower", "fps": FPS, "episodes": len(provenance),
+        "frames": sum(e["frames"] for e in provenance),
+        "filters": {"controllers": list(controllers), "only_success": only_success, "min_ticks": min_ticks,
+                    "excluded_controllers": sorted(EXCLUDED_CONTROLLERS)},
+        "source_runs": sorted({e["run"] for e in provenance}),
+        "segments": [{k: e[k] for k in ("episode", "run", "segment", "part", "controller", "subgoal", "success", "frames")}
+                     for e in provenance]}, indent=2))
     print(f"wrote {len(provenance)} episodes to {root}")
     return root
 
@@ -114,6 +131,6 @@ if __name__ == "__main__":
     parser.add_argument("--name", required=True)
     parser.add_argument("--only-success", action="store_true", help="Only segments the verifier judged successful")
     parser.add_argument("--min-ticks", type=int, default=10)
-    parser.add_argument("--controller", choices=["astra", "vla"], help="Only segments produced by this controller")
+    parser.add_argument("--controllers", default="astra", help="Comma list of controllers to include (default: astra)")
     a = parser.parse_args()
-    export(a.runs, a.name, a.only_success, a.min_ticks, a.controller)
+    export(a.runs, a.name, a.only_success, a.min_ticks, tuple(c.strip() for c in a.controllers.split(",")))

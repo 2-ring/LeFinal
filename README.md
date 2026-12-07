@@ -310,6 +310,15 @@ bash autotune/deploy/laptop/station.sh start
 .venv/bin/python -m autotune.deploy.laptop.run_robot --controller vla --dry-run "grasp the purple block" # streams nothing
 ```
 
+One full sub-goal cycle (propose → snapshot → VLA attempt → geometric + VLM judge → reset on failure
+→ Astra demo of the same sub-goal → labelled run and an exported shard with `manifest.json`):
+
+```bash
+.venv/bin/python -m autotune.deploy.laptop.run_cycle "Put the red tape in the clear bin." --dry-run   # no motion
+.venv/bin/python -m autotune.deploy.laptop.run_cycle "Put the red tape in the clear bin."
+.venv/bin/python -m autotune.deploy.laptop.run_cycle "Put the red tape in the clear bin." --subgoal "grasp the red tape"
+```
+
 Every run lands in `data/autotune/runs/<time>-<goal>/` (video frames, 50 Hz joints, state, every action
 with its controller, sub-goal and time span, Astra's reasoning, VLA chunks, and a verified
 outcome per attempt in `attempts.jsonl`). Turning runs into training data:
@@ -318,5 +327,5 @@ outcome per attempt in `attempts.jsonl`). Turning runs into training data:
 | --- | --- |
 | Clean (drop holds, 30 Hz) and label sub-goal segments | `.venv/bin/python -m autotune.deploy.laptop.process_run RUN [RUN…]` |
 | … plus an episode preview video | add `--preview` |
-| … plus a LeRobot dataset (MolmoAct2 format + `train_norm.json`) in `data/autotune/shards/NAME` | add `--export NAME [--only-success] [--controller astra]` |
+| … plus a LeRobot dataset (MolmoAct2 format + `train_norm.json`) in `data/autotune/shards/NAME` | add `--export NAME [--only-success] [--controllers astra,vla]` (default astra; resets never exported) |
 | Check / redo the stand-camera calibration | `.venv/bin/python -m autotune.robot.sensing.stand_calibration check` · `collect` (moves the arm; red tape on the fixed jaw's tip) |

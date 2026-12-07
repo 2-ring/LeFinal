@@ -1,6 +1,6 @@
 """Turn recorded runs into training data: clean + label, optional preview, optional export.
 
-    .venv/bin/python -m autotune.deploy.laptop.process_run data/autotune/runs/<run> [<run> ...] [--preview] [--export NAME [--only-success] [--controller astra|vla]]
+    .venv/bin/python -m autotune.deploy.laptop.process_run data/autotune/runs/<run> [<run> ...] [--preview] [--export NAME [--only-success] [--controllers astra,vla]]
 """
 
 import argparse
@@ -15,7 +15,7 @@ if __name__ == "__main__":
     parser.add_argument("--preview", action="store_true", help="Render clean/episode.mp4 per run")
     parser.add_argument("--export", metavar="NAME", help="Write a LeRobot dataset to data/autotune/shards/NAME")
     parser.add_argument("--only-success", action="store_true")
-    parser.add_argument("--controller", choices=["astra", "vla"])
+    parser.add_argument("--controllers", default="astra", help="Comma list (default astra; resets are never exported)")
     args = parser.parse_args()
     for run in args.runs:
         result = label(run, judge=not args.no_verify)
@@ -25,4 +25,4 @@ if __name__ == "__main__":
             print(render(run))
     if args.export:
         from autotune.learning.data.export import export
-        export(args.runs, args.export, args.only_success, controller=args.controller)
+        export(args.runs, args.export, args.only_success, controllers=tuple(c.strip() for c in args.controllers.split(",")))

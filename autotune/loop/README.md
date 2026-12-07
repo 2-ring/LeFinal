@@ -1,6 +1,5 @@
 # loop/ — the improvement loop
 
-attempt.py (built): one judged attempt — observe, controller acts within a bound, observe, verify, record to attempts.jsonl.
-Still to build: per sub-goal, VLA attempts (bounded) → verifier → rule decides retry vs Astra takeover from the current state → Astra demos go to learning/data and training.
+One sub-goal cycle (cycle.py): propose (propose.py, fixed vocabulary in vocabulary.py) → snapshot (snapshot.py, objects located by scene.py) → VLA attempt → judge (geometry + VLM) → on failure reset (reset.py: Astra re-places objects, one batched human request, arm back to the snapshot joints, restored state checked) → Astra demo of the same sub-goal. attempt.py is one judged, bounded attempt with any controller.
 
-Runs on the laptop. Settings: config/loop.toml. Today autotune.deploy.laptop.run_robot does a plain in-order fallback over attempt().
+Runs on the laptop. Settings: config/loop.toml (tolerances, reach band, known objects). Entry: `python -m autotune.deploy.laptop.run_cycle "task" [--subgoal ...] [--dry-run]`. Every phase is in the run's attempts.jsonl. Still to build: chaining cycles over a whole task and the background fine-tune hand-off.
