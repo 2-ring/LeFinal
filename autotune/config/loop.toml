@@ -1,6 +1,40 @@
-# VLA-first improvement loop (autotune.loop) — not implemented yet; these are the intended knobs.
+# One sub-goal cycle (autotune.loop.cycle): propose -> snapshot -> VLA attempt -> judge -> reset -> Astra demo.
 
 [attempts]
 vla_max_seconds = 20        # bound on one VLA attempt at a sub-goal
-vla_retries = 1             # extra VLA attempts before Astra takes over
-astra_max_seconds = 180     # bound on one Astra takeover/demonstration
+astra_max_seconds = 180     # bound on one Astra demonstration
+reset_max_seconds = 120     # bound on one Astra object-reset task
+proposer_effort = "low"     # reasoning effort for proposing sub-goals and pointing at objects
+
+[geometry]                  # judging.geometry tolerances (metres)
+above_xy_tolerance_m = 0.03     # "above X": gripper within this of X in the table plane
+above_min_clearance_m = 0.02    # ... and at least this far above X's top
+moved_tolerance_m = 0.03        # an object counts as moved if it is further than this from where it was
+contact_margin = 0.08           # gripper measured this much more open than commanded = jaws stopped on something
+lift_min_m = 0.05               # "lift X": gripper at least this far above X's starting top
+
+[reset]
+object_tolerance_m = 0.03   # restored objects must be within this of their snapshot positions
+joint_tolerance_rad = 0.05  # restored arm joints must be within this of the snapshot
+reach_min_m = 0.18          # objects outside this band (distance from the base, table plane) need a human
+reach_max_m = 0.38
+
+# Known objects: height above the table (for locating their top centre) and, for targets,
+# the footprint used by "place X on/in Y" (a circle of this radius around Y's centre).
+[objects.purple_block]
+names = ["purple block", "block"]
+height_m = 0.035
+
+[objects.red_tape]
+names = ["red tape", "red roll of tape", "tape roll", "tape"]
+height_m = 0.03
+
+[objects.green_plate]
+names = ["green plate", "plate"]
+height_m = 0.015
+footprint_radius_m = 0.09
+
+[objects.clear_bin]
+names = ["clear plastic bin", "clear bin", "bin"]
+height_m = 0.12
+footprint_radius_m = 0.12

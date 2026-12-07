@@ -39,6 +39,9 @@ class Verdict:
     evidence: str = ""
     scene_effect: str = ""
     error: str | None = None
+    source: str = "vlm"              # "vlm", or "geometry" when a geometric check decided (judging.geometry)
+    geometry: dict | None = None     # the geometric check's measurements, when one applied
+    vlm: dict | None = None          # the VLM verdict, kept when geometry decided
 
     def to_dict(self) -> dict:
         return asdict(self)
