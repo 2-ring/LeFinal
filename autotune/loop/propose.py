@@ -23,7 +23,7 @@ Choose the single next sub-goal, using EXACTLY one of these sentence forms:
   lift the <object>
   place the <object> on the <target>    (or: place the <object> in the <target>)
 Use object names as you see them; known names: {known}.
-{repeats}If the task is already complete in the images, set "done": true.
+{reach}{repeats}If the task is already complete in the images, set "done": true.
 Answer in JSON: {{"done": false, "subgoal": "<sentence>", "reason": "<one sentence>", "success_check": "<what you would look for>"}}"""
 
 
@@ -83,6 +83,15 @@ def repeat_note(history: list[dict], cap: int) -> str:
             "different approach.\n")
 
 
+def reach_note(history: list[dict]) -> str:
+    """Reach warnings from the latest snapshot, so the plan accounts for hard-to-reach objects."""
+    warnings = next((h["reach"] for h in reversed(history) if h.get("reach") is not None), [])
+    if not warnings:
+        return ""
+    return ("Reach (from the latest snapshot; plan around it, e.g. approach from lower or tilted, or bring "
+            "the object closer first):\n" + "\n".join(f"  - {w}" for w in warnings) + "\n")
+
+
 def history_lines(history: list[dict]) -> str:
     if not history:
         return "  (none yet)"
@@ -95,7 +104,7 @@ def propose(task: str, images: dict, history: list[dict], cfg: LoopConfig, ask=N
         from autotune.policies.vlm.ask import ask_json as ask
     known = ", ".join(spec.names[0] if spec.names else spec.key.replace("_", " ") for spec in cfg.objects)
     prompt = PROMPT.format(task=task, history=history_lines(history), known=known,
-                           repeats=repeat_note(history, cfg.max_same_subgoal_failures))
+                           reach=reach_note(history), repeats=repeat_note(history, cfg.max_same_subgoal_failures))
     answer = {}
     for _ in range(2):
         answer = ask(prompt, images, effort=cfg.proposer_effort)

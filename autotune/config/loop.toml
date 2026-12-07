@@ -14,6 +14,8 @@ above_min_clearance_m = 0.02    # ... and at least this far above X's top
 moved_tolerance_m = 0.03        # an object counts as moved if it is further than this from where it was
 contact_margin = 0.08           # gripper measured this much more open than commanded = jaws stopped on something
 lift_min_m = 0.05               # "lift X": gripper at least this far above X's starting top
+comfortable_hover_m = 0.05      # snapshot warns when the gripper cannot point straight down (<= 15 deg) this far above
+                                # an object's top (URDF estimate; e.g. a 3.5 cm block ~32 cm from the base allows ~4 cm)
 
 [judge]
 judge_with_geometry = false   # VLM judges from images only; measurements are still logged (they misled it when a locate was off)

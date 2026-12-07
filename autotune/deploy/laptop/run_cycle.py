@@ -54,7 +54,8 @@ async def main(args) -> int:
                         break
                     by = "vla" if outcome == "vla_succeeded" else "astra"
                     history.append({"subgoal": summary.get("subgoal"), "by": by,
-                                    "success": outcome in ("vla_succeeded", "demo_succeeded")})
+                                    "success": outcome in ("vla_succeeded", "demo_succeeded"),
+                                    "reach": summary.get("reach_warnings", [])})
                 session.outcome["cycles"] = cycles
         finally:  # report cleanup problems; never replace the original error
             try:

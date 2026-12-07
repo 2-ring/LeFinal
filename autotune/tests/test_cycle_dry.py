@@ -135,3 +135,50 @@ def test_the_proposer_is_told_to_change_approach():
     assert "failed 2 times in a row" in prompts[0] and "Do NOT propose it again" in prompts[0]
     propose("t", {}, [], loop_config.load(), ask)
     assert "in a row" not in prompts[1] and "just failed" not in prompts[1]
+
+
+def test_snapshot_warns_about_objects_hard_to_reach():
+    from autotune.loop import config as loop_config
+    from autotune.loop.scene import ObjectFix
+    from autotune.loop.snapshot import reach_notes
+    cfg = loop_config.load()
+    fixes = {"near": ObjectFix("near", True, (1, 1), 0.035, (0.25, 0.0, 0.035)),
+             "on the plate": ObjectFix("on the plate", True, (1, 1), 0.035, (0.18, 0.27, 0.035)),
+             "far": ObjectFix("far", True, (1, 1), 0.035, (0.40, 0.10, 0.035)),
+             "held": ObjectFix("held", True, None, 0.0, (0.40, 0.10, 0.2))}     # at the gripper: not judged
+    reach, warnings = reach_notes(fixes, cfg)
+    assert set(reach) == {"near", "on the plate", "far"} and reach["near"]["in_band"]
+    assert reach["near"]["straight_down_hover_m"] >= cfg.comfortable_hover_m
+    assert reach["on the plate"]["in_band"] and reach["on the plate"]["straight_down_hover_m"] < 0.06
+    assert not any("near" in w for w in warnings)
+    assert any("on the plate" in w and "hover lower or approach tilted" in w for w in warnings)
+    assert any("far" in w and "outside the reach band" in w for w in warnings)
+
+
+def test_reach_warnings_reach_the_snapshot_and_the_proposer(tmp_path):
+    from autotune.loop import config as loop_config
+    from autotune.loop.propose import propose
+    global BLOCK
+    saved, BLOCK = BLOCK, np.array([0.18, 0.27, 0.035])          # the block on the plate, far to the side
+    try:
+        summary, phases, _ = run(tmp_path, tool=(0.30, -0.05, 0.20))
+    finally:
+        BLOCK = saved
+    assert any("purple block" in w for w in phases[1]["warnings"]) and summary["reach_warnings"]
+    prompts = []
+
+    def ask(prompt, images, effort="low"):
+        prompts.append(prompt)
+        return {"done": False, "subgoal": "grasp the purple block", "reason": "", "success_check": ""}
+
+    history = [{"subgoal": "grasp the purple block", "by": "vla", "success": True,
+                "reach": summary["reach_warnings"]}]
+    propose("t", {}, history, loop_config.load(), ask)
+    assert "Reach (from the latest snapshot" in prompts[0] and summary["reach_warnings"][0] in prompts[0]
+
+
+def test_reach_estimate_matches_the_arm():
+    from autotune.robot.sensing.reach import max_down_height
+    assert max_down_height(0.22) > 0.10                     # comfortable in front of the base
+    assert max_down_height(0.32) < 0.10                     # far: only a low straight-down hover
+    assert max_down_height(0.45) is None

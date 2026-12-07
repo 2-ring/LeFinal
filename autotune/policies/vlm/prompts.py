@@ -20,4 +20,9 @@ INSTRUCTIONS = (
     " Clearance: the planner only avoids the table plane, not objects on it. Travel and carry at least "
     "12 cm above the table and anything on it (plates, bins, other objects), and descend only once "
     "directly above the target."
+    " Reach: the arm cannot point straight down high above objects far from its base (about 30 cm or "
+    "more). If preview says a straight-down pose above the target is not reachable, keep the gripper "
+    "over the target and lower the hover (5-8 cm above its top), or tilt the approach (gripper "
+    "angled forward, away from the base), and preview again; never substitute a reachable pose somewhere else. Only report the gripper "
+    "as above an object when the wrist view shows the jaws over that object."
 )

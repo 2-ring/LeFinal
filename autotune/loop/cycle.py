@@ -113,8 +113,11 @@ async def run_cycle(session, task: str, *, vla, astra, reset_controller, subgoal
 
     # 2. SNAPSHOT (an object the arm is holding is located at the gripper, not projected onto the table)
     fixes = await locate_scene(obs, goal.objects, held_objects(history or []), robot, cfg, ask)
-    start = snapshot.take(obs, fixes, log, f"cycle{cycle}-start")
+    start = snapshot.take(obs, fixes, log, f"cycle{cycle}-start", cfg)
     log.append("attempts.jsonl", {"phase": "snapshot", **tag, **start.to_dict()})
+    summary["reach_warnings"] = start.warnings
+    for warning in start.warnings:
+        print(f"[cycle {cycle}] reach: {warning}", flush=True)
     missing = [n for n, f in fixes.items() if not f.visible]
     if missing:
         print(f"[cycle {cycle}] not located at the start: {missing} (geometric checks for them fall back to the VLM)")
@@ -141,7 +144,7 @@ async def run_cycle(session, task: str, *, vla, astra, reset_controller, subgoal
             await with_arm_reset(session, start)
         now = await robot.observe()
         fixes = await locate_scene(now, goal.objects, held_objects(history or []), robot, cfg, ask)
-        start = snapshot.take(now, fixes, log, f"cycle{cycle}-demo-start")
+        start = snapshot.take(now, fixes, log, f"cycle{cycle}-demo-start", cfg)
         log.append("attempts.jsonl", {"phase": "reset", **tag, "policy": cfg.policy, "skipped": True,
                                       "demo_start": start.to_dict()})
         summary["reset"] = {"policy": cfg.policy}
