@@ -27,6 +27,15 @@ FPS, SIZE = 30, 224
 CAMERAS = {"observation.images.cam0": "frame_stand", "observation.images.cam1": "frame_wrist"}
 
 
+def contiguous_runs(ticks: np.ndarray, t_ns: np.ndarray, fps: int = FPS) -> list[np.ndarray]:
+    """Split tick indices wherever consecutive ticks are more than one frame period apart (a dropped
+    hold inside the segment), so no exported 30 fps episode glues across a gap."""
+    if len(ticks) == 0:
+        return []
+    gaps = np.where(np.diff(t_ns[ticks]) > 1.5e9 / fps)[0] + 1
+    return [run for run in np.split(ticks, gaps) if len(run)]
+
+
 def policy_image(bgr: np.ndarray) -> np.ndarray:
     """Whole view -> 224x224 RGB, as in training and rollout_molmo.policy_image."""
     return cv2.resize(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), (SIZE, SIZE), interpolation=cv2.INTER_AREA)
@@ -51,21 +60,25 @@ def export(runs: list[Path], name: str, only_success: bool = False, min_ticks: i
         action = units.to_lerobot(z["action_joints"], z["action_gripper"]).astype(np.float32)
         for seg in segments:
             verdict = seg.get("verdict") or {}
-            ok = bool(verdict.get("success"))
-            ticks = np.where(segment_of_tick == seg["index"])[0]
+            ok = verdict.get("success") is True
             source = seg.get("controller", "astra")
-            if len(ticks) < min_ticks or (only_success and not ok) or (controller and source != controller):
+            if (only_success and not ok) or (controller and source != controller):
                 continue
-            for i in ticks:
-                frame = {"observation.state": state[i], "action": action[i], "task": seg["subgoal"]}
-                frame |= {k: policy_image(cv2.imread(str(run / str(z[col][i])))) for k, col in CAMERAS.items()}
-                dataset.add_frame(frame)
-            dataset.save_episode()
-            columns["observation.state"].append(state[ticks]); columns["action"].append(action[ticks])
-            provenance.append({"episode": len(provenance), "run": run.name, "segment": seg["index"], "controller": source,
-                               "subgoal": seg["subgoal"], "success": ok, "frames": int(len(ticks)),
-                               "scene_effect": verdict.get("scene_effect"), "robot_result": seg["robot_result"]})
-            print(f"episode {len(provenance) - 1}: {'OK  ' if ok else 'FAIL'} {seg['subgoal']} ({len(ticks)} frames)", flush=True)
+            for part, ticks in enumerate(contiguous_runs(np.where(segment_of_tick == seg["index"])[0], z["t_ns"])):
+                if len(ticks) < min_ticks:
+                    continue
+                for i in ticks:
+                    frame = {"observation.state": state[i], "action": action[i], "task": seg["subgoal"]}
+                    frame |= {k: policy_image(cv2.imread(str(run / str(z[col][i])))) for k, col in CAMERAS.items()}
+                    dataset.add_frame(frame)
+                dataset.save_episode()
+                columns["observation.state"].append(state[ticks]); columns["action"].append(action[ticks])
+                provenance.append({"episode": len(provenance), "run": run.name, "segment": seg["index"], "part": part,
+                                   "controller": source, "subgoal": seg["subgoal"], "success": ok,
+                                   "frames": int(len(ticks)), "scene_effect": verdict.get("scene_effect"),
+                                   "robot_result": seg["robot_result"]})
+                print(f"episode {len(provenance) - 1}: {'OK  ' if ok else 'FAIL'} {seg['subgoal']}"
+                      f"{f' (part {part + 1})' if part else ''} ({len(ticks)} frames)", flush=True)
     dataset.finalize()
     stats = {}
     for key, chunks in columns.items():

@@ -15,6 +15,7 @@ actions but streams nothing.
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import time
 import tomllib
@@ -26,7 +27,7 @@ import numpy as np
 
 from autotune.policies.controller import AttemptResult
 from autotune.policies.vla.client import MolmoClient, in_daemon_thread
-from autotune.policies.vla.safety import safe_steps
+from autotune.policies.vla.safety import safe_steps, stale_limit
 from autotune.policies.vla.stream import JointStream, StreamRefused
 from autotune.paths import CONFIG_DIR
 from autotune.robot.robot import Observation, Session
@@ -46,6 +47,7 @@ class VLAConfig:
     hz: int
     steps_per_chunk: int
     default_max_seconds: float
+    max_stale_replans: int
     max_start_jump_deg: float
     max_step_deg: float
     max_gripper_step_pct: float
@@ -57,7 +59,11 @@ class VLAConfig:
         server, execution, safety = raw["server"], raw["execution"], raw["safety"]
         server = {**server, "endpoint": os.environ.get("VLA_ENDPOINT", server["endpoint"]),
                   "deployment": os.environ.get("VLA_DEPLOYMENT", server["deployment"])}
-        return cls(**server, **execution, **safety)
+        cfg = cls(**server, **execution, **safety)
+        if cfg.max_step_deg * cfg.hz > math.degrees(cfg.stream_max_joint_speed) + 1e-9:
+            raise ValueError(f"max_step_deg x hz ({cfg.max_step_deg * cfg.hz:.0f} deg/s) exceeds the stream cap "
+                             f"({math.degrees(cfg.stream_max_joint_speed):.0f} deg/s); the clamp would not bind")
+        return cfg
 
 
 def policy_features(obs: Observation, state: np.ndarray) -> dict[str, np.ndarray]:
@@ -90,8 +96,10 @@ class VLAController:
         started_ns = time.time_ns()
         deadline = time.monotonic() + (max_seconds or cfg.default_max_seconds)
         period = 1 / cfg.hz
-        stream = JointStream(session.lease, session.arm, cfg.stream_max_joint_speed, period)
-        stopped_by, report, chunks, streamed = "time_limit", "", 0, 0
+        stream = JointStream(session.lease, session.arm, cfg.stream_max_joint_speed, period,
+                             on_send=lambda t, joints, opening: log.append(
+                                 "stream_goals.jsonl", {"t_ns": t, "joints": joints, "gripper_opening": opening}))
+        stopped_by, report, chunks, streamed, stale_replans = "time_limit", "", 0, 0, 0
         try:
             await self.connect()
             target = None  # current commanded pose in LeRobot units
@@ -99,14 +107,24 @@ class VLAController:
                 obs = await robot.observe()  # raises if the wrist (or stand) camera is unavailable
                 measured = obs.lerobot_state(robot.units)
                 current = measured if target is None else target
-                requested = time.monotonic()
-                actions = await in_daemon_thread(self._molmo.chunk, policy_features(obs, measured), goal,
-                                                 obs.image_t_ns.get("stand", obs.t_ns) / 1e9,
+                # LeRobot expects the capture time on the client's monotonic clock
+                captured_unix = obs.image_t_ns.get("stand", obs.t_ns) / 1e9
+                captured_mono = time.monotonic() - (time.time() - captured_unix)
+                actions = await in_daemon_thread(self._molmo.chunk, policy_features(obs, measured), goal, captured_mono,
                                                  timeout=cfg.infer_timeout_s)
-                latency = time.monotonic() - requested
-                stale = min(round(latency * cfg.hz), len(actions) - 1)
-                steps, jump, problem = safe_steps(actions[stale:stale + cfg.steps_per_chunk], current, cfg)
+                stale = round((time.monotonic() - captured_mono) * cfg.hz)  # steps already in the past
+                latency = time.monotonic() - captured_mono
                 chunks += 1
+                if stale >= stale_limit(len(actions)):
+                    log.append("vla.jsonl", {"chunk": chunks, "latency_s": round(latency, 3), "stale_steps": stale,
+                                             "rejected": "too stale; re-planning"})
+                    stale_replans += 1
+                    if stale_replans > cfg.max_stale_replans:
+                        stopped_by, report = "error", f"{stale_replans} consecutive chunks arrived too stale to play"
+                        break
+                    continue
+                stale_replans = 0
+                steps, jump, problem = safe_steps(actions[stale:stale + cfg.steps_per_chunk], current, cfg, measured)
                 log.append("vla.jsonl", {"chunk": chunks, "latency_s": round(latency, 3), "stale_steps": stale,
                                          "state": measured.round(2).tolist(),
                                          "first_action": np.asarray(actions[stale]).round(2).tolist(),

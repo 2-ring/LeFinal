@@ -53,8 +53,8 @@ class AstraTools(rua_agent.AgentRobotTools):
 
     async def execute(self, calls: Sequence[RobotToolCall], wrap=None, *, expected_revision=None,
                       expected_revisions=None) -> list[RobotToolResult]:
-        started_ns = time.time_ns()
         subgoals: dict[str, str | None] = {}
+        spans: dict[str, tuple[int, int]] = {}  # call_id -> (start, end) of that call alone
         stripped = []
         for call in calls:
             if call.name == "action_sequence" and isinstance(call.arguments, Mapping):
@@ -62,15 +62,29 @@ class AstraTools(rua_agent.AgentRobotTools):
                 subgoals[call.call_id] = args.pop("subgoal", None)
                 call = replace(call, arguments=args)
             stripped.append(call)
-        local = {i: await self.locate(c) for i, c in enumerate(stripped) if c.name == locate_tool.NAME}
+
+        inner = wrap or self.call_directly
+
+        async def timed(call, execute):
+            started = time.time_ns()
+            try:
+                return await inner(call, execute)
+            finally:
+                spans[call.call_id] = (started, time.time_ns())
+
+        local = {}
+        for i, call in enumerate(stripped):
+            if call.name == locate_tool.NAME:
+                local[i] = await timed(call, lambda c=call: self.locate(c))
         others = [c for c in stripped if c.name != locate_tool.NAME]
-        robot_results = iter(await super().execute(others, wrap, expected_revision=expected_revision,
+        robot_results = iter(await super().execute(others, timed, expected_revision=expected_revision,
                                                    expected_revisions=expected_revisions) if others else [])
         ordered = [local[i] if i in local else next(robot_results) for i in range(len(calls))]
-        finished_ns = time.time_ns()
+        now = time.time_ns()
         for result in ordered:
-            self.log.action(name=result.call.name, subgoal=subgoals.get(result.call.call_id), started_ns=started_ns,
-                            finished_ns=finished_ns, text=result.text, is_error=result.is_error,
+            started, finished = spans.get(result.call.call_id, (now, now))
+            self.log.action(name=result.call.name, subgoal=subgoals.get(result.call.call_id), started_ns=started,
+                            finished_ns=finished, text=result.text, is_error=result.is_error,
                             arguments=result.call.arguments, data=result.data, controller="astra")
         return ordered
 

@@ -44,6 +44,20 @@ class Verdict:
         return asdict(self)
 
 
+def parse_verdict(text: str) -> Verdict:
+    """The judge's JSON -> Verdict. Only a real JSON boolean counts as success/failure."""
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        return Verdict(None, error=f"unparseable verdict: {str(text)[:200]}")
+    if not isinstance(data, dict):
+        return Verdict(None, error=f"verdict is not an object: {str(text)[:200]}")
+    success = data.get("success")
+    return Verdict(success if isinstance(success, bool) else None, str(data.get("evidence", "")),
+                   str(data.get("scene_effect", "")),
+                   None if isinstance(success, bool) else f"success is not a boolean: {success!r}")
+
+
 @cache
 def _client():
     from openai import OpenAI
@@ -75,7 +89,6 @@ def verify(subgoal: str, before: dict[str, np.ndarray | bytes], after: dict[str,
         response = _client().responses.create(model=model, reasoning={"effort": "low"}, store=False,
                                                text={"format": {"type": "json_object"}},
                                                input=[{"role": "user", "content": content}])
-        data = json.loads(response.output_text)
-        return Verdict(bool(data.get("success")), data.get("evidence", ""), data.get("scene_effect", ""))
+        return parse_verdict(response.output_text)
     except Exception as error:  # a failed judgement is "unknown", never a success
         return Verdict(None, error=f"{type(error).__name__}: {error}")

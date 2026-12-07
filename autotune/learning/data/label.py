@@ -49,10 +49,12 @@ def label(run: Path, judge: bool = True) -> dict:
     frames = load_jsonl(run / "frames.jsonl")
     actions = [r for r in load_jsonl(run / "tools.jsonl")
                if r["name"] in SEGMENT_ACTIONS and r.get("started_ns") and r.get("finished_ns")]
-    segments, assigned = [], np.full(len(z["t_ns"]), -1)
+    segments, assigned, overlapping = [], np.full(len(z["t_ns"]), -1), 0
     for k, action in enumerate(actions):
         a, b = action["started_ns"], action["finished_ns"]
         ticks = np.where((z["t_ns"] >= a) & (z["t_ns"] <= b))[0]
+        overlapping += int((assigned[ticks] >= 0).sum())
+        ticks = ticks[assigned[ticks] < 0]  # a tick belongs to the first segment whose span covers it
         assigned[ticks] = k
         segments.append({"index": k, "controller": action.get("controller", "astra"),
                          "subgoal": action.get("subgoal") or "(unlabelled)",
@@ -73,7 +75,7 @@ def label(run: Path, judge: bool = True) -> dict:
             print(f"[{seg['index']}] {seg['controller']:5s} {'OK  ' if verdict.success else 'FAIL'} "
                   f"{seg['subgoal']} — {verdict.scene_effect}", flush=True)
     out = {"task": meta["task"], "clean": report, "segments": segments,
-           "unassigned_ticks": int((assigned < 0).sum())}
+           "unassigned_ticks": int((assigned < 0).sum()), "overlapping_ticks": overlapping}
     np.save(run / "clean" / "segment_of_tick.npy", assigned)
     (run / "clean" / "segments.json").write_text(json.dumps(out, indent=2))
     return out

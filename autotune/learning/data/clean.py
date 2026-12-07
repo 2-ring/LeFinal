@@ -3,7 +3,9 @@
 From a run folder written by the agent + SessionRecorder:
   controller-*.jsonl  50 Hz joints (measured `positions`, commanded `command`); time =
                       file's start ns (in its name) + `seconds`
-  state.jsonl         10 Hz gripper opening, mode, active command
+  state.jsonl         10 Hz measured gripper opening, mode, active command
+  commands.jsonl      RUA commands; `gripper` commands carry the commanded jaw angle
+  stream_goals.jsonl  VLA stream goals (commanded joints and gripper opening), if any
   frames.jsonl        every camera frame with its capture time
 
 Rules, in order:
@@ -12,8 +14,8 @@ Rules, in order:
      holds are dropped. A short margin is kept around each motion so settling is included.
   2. Resample each motion interval onto a fixed-rate timeline (default 30 Hz).
   3. At each tick: observation = latest frame per camera (at or before the tick) +
-     measured joints and gripper (interpolated); action = commanded joints and gripper
-     one tick later.
+     measured joints and gripper (interpolated); action = commanded joints (controller
+     trace) and commanded gripper (the latest gripper command or stream goal) one tick later.
 Nothing is smoothed or time-warped: every observation is a real frame at its real time.
 
 Output: <run>/clean/timeline.npz and <run>/clean/report.json
@@ -61,6 +63,28 @@ def load_trace(run: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return np.array(times)[order], np.array(measured)[order], np.array(commanded)[order]
 
 
+def commanded_gripper(run: Path, t_measured: np.ndarray, g_measured: np.ndarray):
+    """Step function of the commanded gripper opening: RUA gripper commands (angle / open angle)
+    and VLA stream goals, each from its own time. Before the first command: the measured opening."""
+    from autotune.robot.units import GRIPPER_OPEN_RAD
+
+    events = []
+    for record in load_jsonl(run / "commands.jsonl") if (run / "commands.jsonl").exists() else []:
+        command = record.get("command") or {}
+        if command.get("kind") == "gripper" and command.get("target_angle_radians") is not None:
+            events.append((int(record["accepted_unix_nano"]), command["target_angle_radians"] / GRIPPER_OPEN_RAD))
+    for goal in load_jsonl(run / "stream_goals.jsonl") if (run / "stream_goals.jsonl").exists() else []:
+        if goal.get("gripper_opening") is not None:
+            events.append((int(goal["t_ns"]), float(goal["gripper_opening"])))
+    events.sort()
+    times = [t for t, _ in events]
+
+    def at(t_ns: int) -> float:
+        i = bisect.bisect_right(times, t_ns) - 1
+        return events[i][1] if i >= 0 else float(np.interp(t_ns, t_measured, g_measured))
+    return at, len(events)
+
+
 def intervals(mask: np.ndarray, t: np.ndarray) -> list[tuple[int, int]]:
     """Index ranges [a, b] of consecutive True values."""
     out, start = [], None
@@ -78,6 +102,7 @@ def clean(run: Path, fps: int = FPS) -> dict:
     t_j, q_meas, q_cmd = load_trace(run)
     state = [s for s in load_jsonl(run / "state.jsonl") if s.get("gripper_opening") is not None]
     t_g = np.array([s["t_ns"] for s in state]); g = np.array([s["gripper_opening"] for s in state])
+    gripper_command, n_gripper_commands = commanded_gripper(run, t_g, g)
     frames = load_jsonl(run / "frames.jsonl")
     cameras = sorted({f["camera"] for f in frames})
     frame_t = {c: [f["t_ns"] for f in frames if f["camera"] == c] for c in cameras}
@@ -113,7 +138,7 @@ def clean(run: Path, fps: int = FPS) -> dict:
             rows["state_joints"].append([np.interp(tick, t_j, q_meas[:, j]) for j in range(q_meas.shape[1])])
             rows["state_gripper"].append(float(np.interp(tick, t_g, g)))
             rows["action_joints"].append([np.interp(nxt, t_j, q_cmd[:, j]) for j in range(q_cmd.shape[1])])
-            rows["action_gripper"].append(float(np.interp(nxt, t_g, g)))
+            rows["action_gripper"].append(gripper_command(nxt))
             for c in cameras:
                 rows[f"frame_{c}"].append(files[c])
 
@@ -123,7 +148,7 @@ def clean(run: Path, fps: int = FPS) -> dict:
     kept = sum((b - a) / 1e9 for a, b in segments)
     report = {"fps": fps, "cameras": cameras, "recorded_s": round(total, 1), "kept_motion_s": round(kept, 1),
               "dropped_hold_s": round(total - kept, 1), "segments": len(segments), "ticks": len(rows["t_ns"]),
-              "ticks_dropped_no_frame": dropped_no_frame,
+              "ticks_dropped_no_frame": dropped_no_frame, "gripper_commands": n_gripper_commands,
               "segment_spans_s": [[round((a - t_j[0]) / 1e9, 2), round((b - t_j[0]) / 1e9, 2)] for a, b in segments],
               "rules": {"command_eps_rad": COMMAND_EPS, "gripper_eps": GRIPPER_EPS, "margin_s": MARGIN_S,
                         "min_segment_s": MIN_SEGMENT_S, "max_frame_age_s": MAX_FRAME_AGE_S}}

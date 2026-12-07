@@ -22,8 +22,9 @@ class StreamRefused(RuntimeError):
 
 
 class JointStream:
-    def __init__(self, lease, arm: str, max_joint_speed: float, period: float) -> None:
+    def __init__(self, lease, arm: str, max_joint_speed: float, period: float, on_send=None) -> None:
         self.lease, self.arm, self.max_joint_speed, self.period = lease, arm, max_joint_speed, period
+        self.on_send = on_send  # called as on_send(t_ns, joints, opening) for every goal sent
         self.operation = uuid.uuid4()
         self.is_open = False
         self._lock = asyncio.Lock()
@@ -61,6 +62,8 @@ class JointStream:
             self._last_sent = time.monotonic()
             if isinstance(answer, CommandRefused):
                 raise StreamRefused(f"{answer.reason}: {answer.detail}")
+            if self.on_send is not None:
+                self.on_send(time.time_ns(), joints, opening)
 
     async def _keep_alive(self) -> None:
         try:
