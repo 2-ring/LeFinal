@@ -34,9 +34,25 @@ async def main(args) -> int:
         try:
             async with robot.session(args.task, ["vla", "astra", "reset"], enable=not args.dry_run) as session:
                 run_dir = session.log.dir
-                summary = await run_cycle(session, args.task, vla=vla, astra=astra, reset_controller=resetter,
-                                          subgoal=args.subgoal, dry_run=args.dry_run)
-                session.outcome["cycle"] = summary
+                # Task loop: one cycle per sub-goal; once a sub-goal succeeds (VLA or Astra) move on to the
+                # next proposal, until Astra says the task is done or the cycle budget runs out.
+                history, cycles = [], []
+                for n in range(1, args.max_cycles + 1):
+                    summary = await run_cycle(session, args.task, vla=vla, astra=astra, reset_controller=resetter,
+                                              subgoal=args.subgoal if n == 1 else None, history=history,
+                                              cycle=n, dry_run=args.dry_run)
+                    cycles.append(summary)
+                    outcome = summary.get("outcome")
+                    print(f"[cycle {n}] {summary.get('subgoal', '')} -> {outcome}", flush=True)
+                    if outcome == "task_done" or args.dry_run or not args.until_done:
+                        break
+                    if outcome == "reset_failed":
+                        print("Stopping: the scene could not be restored for a demo.", flush=True)
+                        break
+                    by = "vla" if outcome == "vla_succeeded" else "astra"
+                    history.append({"subgoal": summary.get("subgoal"), "by": by,
+                                    "success": outcome in ("vla_succeeded", "demo_succeeded")})
+                session.outcome["cycles"] = cycles
         finally:  # report cleanup problems; never replace the original error
             try:
                 vla.close()
@@ -47,15 +63,22 @@ async def main(args) -> int:
                     await robot.park()
                 except Exception as error:
                     print(f"park failed: {type(error).__name__}: {error}; check the arm")
-    print(f"Cycle outcome: {summary and summary.get('outcome')}  ({run_dir})")
+    print(f"Last cycle outcome: {summary and summary.get('outcome')}  ({run_dir})")
     if run_dir is None or args.dry_run or args.no_process:
         return 0
     from autotune.learning.data.export import export
     from autotune.learning.data.label import label
     label(run_dir)
-    if (summary or {}).get("demo"):
-        export([run_dir], run_dir.name, only_success=False, controllers=("astra",))
+    if any(c.get("demo") for c in (session_cycles(run_dir) or [])):
+        export([run_dir], run_dir.name, only_success=True, controllers=("astra",))
     return 0
+
+
+def session_cycles(run_dir) -> list[dict]:
+    """Cycle summaries recorded in the run's attempts.jsonl."""
+    import json
+    path = run_dir / "attempts.jsonl"
+    return [json.loads(l) for l in path.open() if '"phase": "cycle"' in l] if path.exists() else []
 
 
 if __name__ == "__main__":
@@ -65,4 +88,6 @@ if __name__ == "__main__":
     parser.add_argument("--dry-run", action="store_true", help="No motion: propose, snapshot, VLA dry run; no reset/demo")
     parser.add_argument("--no-park", action="store_true", help="Leave the arm holding at the end")
     parser.add_argument("--no-process", action="store_true", help="Skip labelling and the shard export")
+    parser.add_argument("--until-done", action="store_true", help="Keep cycling sub-goals until the task is done")
+    parser.add_argument("--max-cycles", type=int, default=8, help="Cycle budget with --until-done (default 8)")
     sys.exit(asyncio.run(main(parser.parse_args())))
