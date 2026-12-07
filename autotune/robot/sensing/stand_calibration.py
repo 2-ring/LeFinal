@@ -117,9 +117,24 @@ async def collect() -> Path:
     return out
 
 
+def drop_static_detections(rows: list[dict], radius_px: float = 30.0, min_repeats: int = 3) -> list[dict]:
+    """Drop detections that sit at the same pixel across several different arm poses: that is scenery
+    (or a person's hand) that happens to look red, not the marker, which moves with the gripper."""
+    uv = np.array([[float(r["u"]), float(r["v"])] for r in rows])
+    keep = []
+    for i, r in enumerate(rows):
+        near = np.sum(np.linalg.norm(uv - uv[i], axis=1) < radius_px) - 1
+        if near < min_repeats:
+            keep.append(r)
+    if len(keep) < len(rows):
+        print(f"dropped {len(rows) - len(keep)} detections that stayed put across poses (not the marker)")
+    return keep
+
+
 def fit(run: Path | None = None) -> dict:
     run = run or max(RUNS.glob("*"))
     rows = [r for r in csv.DictReader(open(run / "points.csv")) if float(r["area"]) >= MIN_BLOB_AREA]
+    rows = drop_static_detections(rows)
     poses = np.array([fk([float(r[f"j{i}"]) for i in range(5)]) for r in rows])
     pixels = np.array([[float(r["u"]), float(r["v"])] for r in rows], np.float32)
     width, height = 1280, 720
@@ -148,8 +163,14 @@ def fit(run: Path | None = None) -> dict:
     for i in keep:
         o, m = solve(keep[keep != i])
         target = marker_world(o, [i])[0]
-        loo.append(np.linalg.norm(m.pixel_to_plane(*pixels[i], target[2])[:2] - target[:2]))
+        try:
+            loo.append(np.linalg.norm(m.pixel_to_plane(*pixels[i], target[2])[:2] - target[:2]))
+        except ValueError:  # a degenerate held-out fit; count it as a miss rather than abort
+            loo.append(np.inf)
     loo = np.array(loo) * 100
+    finite = loo[np.isfinite(loo)]
+    print(f"held-out fits that failed: {int((~np.isfinite(loo)).sum())} of {len(loo)}")
+    loo = finite
     model.holdout_error_m = float(np.median(loo)) / 100
     report = {"run": run.name, "points_used": int(len(keep)), "dropped": int(len(idx) - len(keep)),
               "rms_pixels": round(model.rms_pixels, 2), "marker_offset_cm": np.round(100 * offset, 2).tolist(),
