@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+import time
 
 
 def macos_camera_ids():
@@ -28,13 +29,19 @@ def resolve_cameras(cameras, saved_ids):
         raise ValueError("Camera settings and saved camera IDs must be JSON objects.")
     if sys.platform != "darwin" or not saved_ids or not cameras:
         return cameras
-    devices = macos_camera_ids()
-    for name, uid in saved_ids.items():
-        if name not in cameras:
-            continue
-        if uid not in devices:
-            raise ValueError(f"Cannot find the saved {name} camera. Reconnect it to the same USB port "
-                             "or run python scripts/setup_config.py --cameras-only.")
+    required = {name: uid for name, uid in saved_ids.items() if name in cameras}
+    deadline = time.monotonic() + 8
+    while True:
+        devices = macos_camera_ids()
+        missing = [name for name, uid in required.items() if uid not in devices]
+        if not missing:
+            break
+        if time.monotonic() >= deadline:
+            raise ValueError(f"Missing saved camera(s): {', '.join(missing)}. macOS reported IDs: {devices}. "
+                             "Reconnect the cameras to their saved USB ports, or run "
+                             "python scripts/setup_config.py --cameras-only to reassign them.")
+        time.sleep(0.5)
+    for name, uid in required.items():
         cameras[name]["index_or_path"] = devices.index(uid)
     return cameras
 

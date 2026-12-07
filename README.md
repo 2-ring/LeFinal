@@ -54,6 +54,81 @@ bash scripts/teleoperate.sh
 Move the leader to control the follower. Camera feeds appear in Rerun when
 configured. Press **Ctrl+C** to stop.
 
+## Record diverse teleoperation demos
+
+With the `so101` environment active, position the arms and objects for the demo, then run:
+
+```bash
+python scripts/record_demos.py
+```
+
+Recording starts when the arms and cameras connect. Press **Right Arrow** to
+finish and save the demo, or **Left Arrow** to discard the current attempt and
+retry. Between demos, move the leader to reset the scene. Press **Right Arrow**
+when ready to record again. Press **Esc** during reset to end the session, or
+during recording to save the current demo and end the session.
+
+Each demo has a 60-second limit by default. To stop after five saved demos of up
+to two minutes each, run `python scripts/record_demos.py --episodes 5 --seconds 120`.
+Assign task labels after recording with the labeling script below.
+
+Each saved episode goes into `diverse_demos/compact/` under the selected data
+directory. During recording, both camera views are resized to 224×224 with
+area interpolation. At save time, the recorder aligns the stand view, independently
+timed wrist view, measured joints, and sent commands to Molmo's 30 Hz clock.
+Each episode contains a lossless side-by-side video for labeling and training
+and a joint array in midpoint degrees (gripper in percent). Existing full-resolution
+episodes can still be labeled and exported alongside the compact episodes.
+
+## Label recorded demos
+
+```bash
+/opt/anaconda3/envs/so101/bin/python scripts/label_demos.py
+```
+
+Watch each episode with the stand view on the left and wrist view on the right.
+After the player closes, type the task instruction in the terminal and press Enter.
+At the label prompt, use `/replay`, `/skip`, or `/quit`. Each submitted label is
+saved immediately in `data/demo_labels/diverse_demos.json`, keyed by episode
+index. Running the script again resumes with the first unlabeled episode.
+
+For numbered choices from each episode's first frame, run:
+
+```bash
+python scripts/label_demos.py --data-dir ../LeFinal_Dataset_2 --first-frame
+```
+
+The window shows both views and preselects a saved or suggested label when available.
+Press Enter to confirm and advance. Press 1–4 or click a label to change the
+selection, then confirm with Enter. Left Arrow goes back, S skips, and Q quits.
+Each confirmation saves immediately, and restarting resumes with unconfirmed episodes.
+Suggestions are read from `demo_labels/diverse_demos.suggestions.json`.
+
+### Record a separate dataset
+
+From the project root, use the same parent directory for recording, labeling,
+and preparing the training data. For example:
+
+```bash
+DATA_DIR="../LeFinal_Dataset_2"
+python scripts/record_demos.py --data-dir "$DATA_DIR" --episodes 5 --seconds 120
+python scripts/label_demos.py --data-dir "$DATA_DIR"
+.venv/bin/python scripts/prepare_diverse_molmo.py --data-dir "$DATA_DIR"
+```
+
+Set the episode count for each session, or omit `--episodes` to record until
+Esc. Later recording sessions append to that directory's `diverse_demos/`.
+Finish recording and labeling before exporting. The export reserves 20% of
+each task's demos (rounded up) for validation.
+
+To train on Oscar, copy the exported `molmo_diverse_demos/` directory and
+the updated `train_setup2.sh` to your Oscar training workspace. From the
+workspace containing `train-env/`, submit the same training configuration:
+
+```bash
+DATASET_ROOT="$PWD/molmo_diverse_demos" NORM_TAG=molmo_diverse_demos sbatch train_setup2.sh
+```
+
 ## Repeat Individual Steps
 
 | Task | Command |
@@ -115,6 +190,21 @@ For operator-triggered Astra recovery with gripper-current feedback, set
 Type `/stuck` to send recent stand and wrist views to Astra. Run logs stay
 under `data/live_red_object/`. The [experiment notes](docs/experiments.md) cover
 the playback-length results, intervention controls, reference video, and gripper feedback modes.
+
+### Setup-2 step 500 checkpoint
+
+To serve the action expert from training job 10171315, run
+`bash scripts/oscar/start.sh --step500` with `OSCAR_LOGIN` set.
+This uses the launcher installed in `~/lefinal-oscar-step500` on OSCAR
+and forwards the checkpoint's deployment to local port 17449.
+In a second terminal, run:
+
+```bash
+.venv/bin/python scripts/rollout_molmo.py --step500 --no-handoff
+```
+
+The task defaults to “Pick up the red tape roll and place it in the clear bin.”
+Check both camera views and type `/start` when ready.
 
 ### Direct controller handoff
 

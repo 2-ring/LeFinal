@@ -476,7 +476,7 @@ class MeasuredRollout(BaseStrategy):
 DEFAULT_TASK = "Pick up the red roll of tape."
 
 
-def rollout_config(task=DEFAULT_TASK, *, handoff=False, duration=None, sequential=False, coach=None, gripper_feedback=None, demo_video=None):
+def rollout_config(task=DEFAULT_TASK, *, step500=False, step250=False, handoff=False, duration=None, sequential=False, coach=None, gripper_feedback=None, demo_video=None):
     settings = (ROOT / "config.env").read_text()
     cameras = {}
     for name, specification in configured_cameras(settings).items():
@@ -485,6 +485,11 @@ def rollout_config(task=DEFAULT_TASK, *, handoff=False, duration=None, sequentia
         cameras[name] = MolmoCameraConfig(**specification)
     if set(cameras) != {"stand", "wrist"}:
         raise ValueError("Set both stand and wrist cameras in config.env")
+    port, deployment = 17448, "lefinal-so101"
+    if step250:
+        port, deployment = 17450, "lefinal-so101-step250"
+    elif step500:
+        port, deployment = 17449, "lefinal-so101-step500"
     return RolloutConfig(
         strategy=MeasuredRolloutConfig(handoff=handoff, sequential=handoff or sequential or bool(coach or gripper_feedback),
                                        coach=coach, gripper_feedback=gripper_feedback, demo_video=demo_video),
@@ -497,8 +502,8 @@ def rollout_config(task=DEFAULT_TASK, *, handoff=False, duration=None, sequentia
             cameras=cameras,
         ),
         inference=RemoteInferenceConfig(
-            endpoint=os.environ.get("MOLMO_ENDPOINT", "tcp/127.0.0.1:17448"),
-            deployment="lefinal-so101",
+            endpoint=os.environ.get("MOLMO_ENDPOINT", f"tcp/127.0.0.1:{port}"),
+            deployment=deployment,
             semantics="so101-degrees-gripper-percent-v1",
             encoding="jpeg",
         ),
@@ -519,6 +524,9 @@ if __name__ == "__main__":
     parser.add_argument("--handoff", action=argparse.BooleanOptionalAction, default=None,
                         help="Enable direct /astra and /molmo control (default for ordinary rollouts)")
     parser.add_argument("--duration", type=float, help="Wall-clock seconds (default: 30, or operator-ended with explicit --handoff)")
+    checkpoints = parser.add_mutually_exclusive_group()
+    checkpoints.add_argument("--step250", action="store_true", help="Use the 25-demo step 250 checkpoint")
+    checkpoints.add_argument("--step500", action="store_true", help="Use the setup-2 step 500 checkpoint")
     parser.add_argument("--task", help="Override the default rollout or coaching task")
     parser.add_argument("--sequential", action="store_true", help="Hold for inference, then play up to 16 actions")
     parser.add_argument("--gripper-feedback", choices=["current", "position", "off"], default="off",
@@ -535,6 +543,10 @@ if __name__ == "__main__":
         parser.error("--handoff requires OPENAI_API_KEY in config.env or the shell")
     if args.task is None:
         args.task = DEFAULT_TASK if args.coach == "off" else astra_coach.TASK
+        if args.step250 and args.coach == "off":
+            args.task = "Pick up the red tape and place it in the clear plastic bin"
+        if args.step500 and args.coach == "off":
+            args.task = "Pick up the red tape roll and place it in the clear bin."
     if bool(args.demo_video) != (args.coach == "with-demo"):
         parser.error("--coach with-demo and --demo-video PATH must be supplied together")
     if not args.task.strip():
@@ -547,7 +559,7 @@ if __name__ == "__main__":
         parser.error("--coach with-demo requires the default task for the pickup reference")
     handoff = args.handoff if args.handoff is not None else not (coach or feedback)
     duration = 30 if args.duration is None and args.handoff is None else args.duration
-    config = rollout_config(args.task.strip(), handoff=handoff, duration=duration, sequential=args.sequential, coach=coach, gripper_feedback=feedback, demo_video=args.demo_video)
+    config = rollout_config(args.task.strip(), step500=args.step500, step250=args.step250, handoff=handoff, duration=duration, sequential=args.sequential, coach=coach, gripper_feedback=feedback, demo_video=args.demo_video)
     print(f"Task: {config.task}", flush=True)
     print(f"Molmo gripper feedback: {args.gripper_feedback} | Astra coaching: {args.coach}", flush=True)
     if coach:
