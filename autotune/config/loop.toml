@@ -13,6 +13,9 @@ moved_tolerance_m = 0.03        # an object counts as moved if it is further tha
 contact_margin = 0.08           # gripper measured this much more open than commanded = jaws stopped on something
 lift_min_m = 0.05               # "lift X": gripper at least this far above X's starting top
 
+[judge]
+judge_with_geometry = false   # VLM judges from images only; measurements are still logged (they misled it when a locate was off)
+
 [reset]
 policy = "none"            # after a failed VLA attempt: "none" = Astra continues from the scene as it is
                             # (nudged objects stay where they are); "arm" = arm back to the start pose first;

@@ -35,7 +35,8 @@ class LoopConfig:
     reach_min_m: float
     reach_max_m: float
     objects: tuple[ObjectSpec, ...] = field(default_factory=tuple)
-    policy: str = "none"          # after a failed VLA attempt: none | arm | full (see config/loop.toml)
+    policy: str = "none"
+    judge_with_geometry: bool = False   # show geometric measurements to the VLM judge (they are always logged)          # after a failed VLA attempt: none | arm | full (see config/loop.toml)
 
     def object(self, name: str) -> ObjectSpec | None:
         """The known object a sub-goal's wording refers to ("block" -> purple_block), if any."""
@@ -55,4 +56,4 @@ def load(path: Path = CONFIG_DIR / "loop.toml") -> LoopConfig:
     raw = tomllib.loads(Path(path).read_text())
     objects = tuple(ObjectSpec(key, tuple(v.get("names", [])), float(v["height_m"]), v.get("footprint_radius_m"), bool(v.get("container", False)))
                     for key, v in raw.get("objects", {}).items())
-    return LoopConfig(**raw["attempts"], **raw["geometry"], **raw["reset"], objects=objects)
+    return LoopConfig(**raw["attempts"], **raw["geometry"], **raw["reset"], **raw.get("judge", {}), objects=objects)

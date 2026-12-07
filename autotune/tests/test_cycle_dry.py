@@ -59,7 +59,7 @@ class NoMotion:
         raise AssertionError("a dry run must not reach the demo or reset")
 
 
-def run(tmp_path, tool, subgoal=None, vlm_says=False, seen=None):
+def run(tmp_path, tool, subgoal=None, vlm_says=False, seen=None, cfg=None):
     log = RunLog("put the block on the plate", ["vla", "astra"], ["stand", "wrist"], root=tmp_path)
     session = Session(FakeRobot(tool), None, log, {})
 
@@ -70,7 +70,7 @@ def run(tmp_path, tool, subgoal=None, vlm_says=False, seen=None):
 
     summary = asyncio.run(run_cycle(session, "put the block on the plate", vla=DryVLA(), astra=NoMotion(),
                                     reset_controller=NoMotion(), subgoal=subgoal, dry_run=True, ask=fake_ask,
-                                    vlm_verify=vlm))
+                                    vlm_verify=vlm, cfg=cfg))
     phases = [json.loads(line) for line in (log.dir / "attempts.jsonl").read_text().splitlines()]
     return summary, phases, log
 
@@ -89,10 +89,18 @@ def test_dry_cycle_proposes_snapshots_and_stops_before_reset(tmp_path):
 def test_the_vlm_decides_with_geometry_as_evidence(tmp_path):
     seen = []
     goal = "move the open gripper above the purple block"
-    summary, phases, _ = run(tmp_path, tool=(0.305, -0.05, 0.10), subgoal=goal, vlm_says=False, seen=seen)
+    from dataclasses import replace
+    from autotune.loop import config as loop_config
+    with_geometry = replace(loop_config.load(), judge_with_geometry=True)
+    summary, phases, _ = run(tmp_path, tool=(0.305, -0.05, 0.10), subgoal=goal, vlm_says=False, seen=seen,
+                             cfg=with_geometry)
     vla = next(p for p in phases if p["phase"] == "vla_attempt")
     assert vla["verdict"]["source"] == "vlm" and vla["verdict"]["success"] is False   # geometry looked fine; VLM said no
     assert any("0.5 cm from the purple block in the table plane" in line for line in seen[0])
     assert vla["verdict"]["geometry"]["geometry_suggests"] is True
+    seen_default = []
+    (tmp_path / "default").mkdir()
+    run(tmp_path / "default", tool=(0.305, -0.05, 0.10), subgoal=goal, seen=seen_default)
+    assert not seen_default[0]                                                        # default: images only
     summary, phases, _ = run(tmp_path, tool=(0.40, -0.05, 0.10), subgoal=goal, vlm_says=True)
     assert summary["outcome"] == "vla_succeeded"                                      # VLM said yes

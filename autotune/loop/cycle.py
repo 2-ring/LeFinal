@@ -68,7 +68,8 @@ def make_judge(goal: SubGoal, start: snapshot.Snapshot, session, cfg, task: str,
         lines, measurements = geometry.evidence(goal, start.positions(), scene.positions(fixes), after.tool,
                                                 commanded, after.gripper, cfg)
         verdict = await asyncio.to_thread(vlm_verify, goal.text, before.images, after.images,
-                                          robot_result=result.report, task=task, evidence=lines)
+                                          robot_result=result.report, task=task,
+                                          evidence=lines if cfg.judge_with_geometry else ())
         verdict.geometry = {**measurements, "evidence": lines,
                             "objects_after": {n: f.to_dict() for n, f in fixes.items()}, "tool_after": after.tool}
         return verdict
