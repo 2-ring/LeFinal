@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from autotune.policies.vla.controller import VLAConfig
-from autotune.policies.vla.safety import safe_steps, stale_limit
+from autotune.policies.vla.safety import playable, safe_steps
 
 CFG = VLAConfig.load()
 CURRENT = np.array([10, -60, 80, 30, -90, 50.0])
@@ -46,9 +46,12 @@ def test_steps_are_clamped_from_the_current_pose():
     assert steps[-1][0] <= target[0]
 
 
-def test_stale_limit_is_half_the_horizon():
-    assert stale_limit(30) == 15
-
+def test_playable_keeps_the_non_stale_rest_of_a_chunk():
+    assert playable(30, 0, 15, 6) == slice(0, 15)
+    assert playable(30, 16, 15, 6) == slice(16, 30)   # 14 non-stale steps left: play them all
+    assert playable(30, 24, 15, 6) == slice(24, 30)   # exactly the minimum
+    assert playable(30, 25, 15, 6) is None            # 5 left: re-plan
+    assert playable(30, -1, 15, 6) == slice(0, 15)    # clock skew never indexes backwards
 
 def test_step_cap_must_bind_under_the_stream_speed_cap(tmp_path):
     raw = (VLAConfig.load.__defaults__[0]).read_text().replace("max_step_deg = 2.2", "max_step_deg = 3.0")

@@ -41,6 +41,10 @@ def safe_steps(actions: np.ndarray, current: np.ndarray, cfg: "VLAConfig",
     return out, jump, None
 
 
-def stale_limit(chunk_length: int) -> int:
-    """Chunks whose stale prefix reaches half the horizon are re-planned instead of played."""
-    return chunk_length // 2
+def playable(chunk_length: int, stale: int, steps_per_chunk: int, min_playable: int) -> slice | None:
+    """The non-stale steps of a chunk to play (at most steps_per_chunk), or None when fewer than
+    min_playable remain after dropping the `stale` steps that went by during the request."""
+    stale = max(0, stale)
+    if chunk_length - stale < min_playable:
+        return None
+    return slice(stale, min(chunk_length, stale + steps_per_chunk))

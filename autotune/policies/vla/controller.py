@@ -27,7 +27,7 @@ import numpy as np
 
 from autotune.policies.controller import AttemptResult
 from autotune.policies.vla.client import MolmoClient, in_daemon_thread
-from autotune.policies.vla.safety import safe_steps, stale_limit
+from autotune.policies.vla.safety import playable, safe_steps
 from autotune.policies.vla.stream import JointStream, StreamRefused
 from autotune.paths import CONFIG_DIR
 from autotune.robot.robot import Observation, Session
@@ -47,6 +47,7 @@ class VLAConfig:
     hz: int
     steps_per_chunk: int
     default_max_seconds: float
+    min_playable_steps: int
     max_stale_replans: int
     max_start_jump_deg: float
     max_rejected_replans: int
@@ -117,19 +118,21 @@ class VLAController:
                 stale = round((time.monotonic() - captured_mono) * cfg.hz)  # steps already in the past
                 latency = time.monotonic() - captured_mono
                 chunks += 1
-                if stale >= stale_limit(len(actions)):
+                window = playable(len(actions), stale, cfg.steps_per_chunk, cfg.min_playable_steps)
+                if window is None:  # fewer than min_playable_steps non-stale steps left
                     log.append("vla.jsonl", {"chunk": chunks, "latency_s": round(latency, 3), "stale_steps": stale,
-                                             "rejected": "too stale; re-planning"})
+                                             "rejected": f"too stale ({len(actions) - stale} steps left, "
+                                                         f"need {cfg.min_playable_steps}); re-planning"})
                     stale_replans += 1
                     if stale_replans > cfg.max_stale_replans:
                         stopped_by, report = "error", f"{stale_replans} consecutive chunks arrived too stale to play"
                         break
                     continue
                 stale_replans = 0
-                steps, jump, problem = safe_steps(actions[stale:stale + cfg.steps_per_chunk], current, cfg, measured)
+                steps, jump, problem = safe_steps(actions[window], current, cfg, measured)
                 log.append("vla.jsonl", {"chunk": chunks, "latency_s": round(latency, 3), "stale_steps": stale,
                                          "state": measured.round(2).tolist(),
-                                         "first_action": np.asarray(actions[stale]).round(2).tolist(),
+                                         "first_action": np.asarray(actions[window.start]).round(2).tolist(),
                                          "start_jump_deg": round(jump, 1), "rejected": problem,
                                          "played": None if steps is None else steps.round(2).tolist()})
                 if steps is None:  # re-plan from a fresh observation; give up only after several in a row

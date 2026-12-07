@@ -13,6 +13,7 @@ infer_timeout_s = 3.0       # one chunk request (warm ~0.3 s, cold ~1 s)
 hz = 30                     # action rate of the checkpoint (chunk = 30 steps = 1 s)
 steps_per_chunk = 15        # play this many steps of each chunk, then re-plan from a fresh observation
 default_max_seconds = 20    # bound on one attempt
+min_playable_steps = 6      # play the non-stale rest of a chunk if at least this many steps remain; else re-plan
 max_stale_replans = 3       # consecutive too-stale chunks before the attempt stops
 
 [safety]
