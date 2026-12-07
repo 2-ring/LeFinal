@@ -1,0 +1,26 @@
+# Background fine-tuning (autotune.learning.train) and serving (autotune.learning.serve) on Oscar.
+# Paths under [oscar] are on Oscar; "~" is the Oscar home (~/scratch -> /oscar/scratch/$USER).
+
+[oscar]
+ssh = "oscar-campus"                          # SSH alias (key login on the Brown network)
+root = "~/scratch/autotune"                   # shards/, checkpoints/, work/, train-env/, code/, logs/
+molmo_root = "~/scratch/LeFinal/molmoact2"    # base env + model cache from scripts/oscar/setup.sh
+
+[train]
+base_model = "allenai/MolmoAct2-SO100_101"    # used when there is no promoted checkpoint yet
+steps = 1000
+batch_size = 16
+warmup_steps = 50
+holdout_every = 5             # every 5th episode (in merged order) is held out, never trained on
+min_holdout = 1
+gate_tolerance = 0.02         # promote if child held-out loss <= parent loss * (1 + tolerance)
+keep_checkpoints = 2          # besides the promoted one
+partition = "gpu"
+gpu_constraint = "h100|l40s|a6000|a40"   # 40 GB of GPU memory needed (measured on an A6000)
+time = "02:00:00"
+
+[serve]
+deployment = "lefinal-so101-tuned"   # what autotune's VLA controller must ask for (VLA_DEPLOYMENT)
+local_port = 17451                   # laptop end of the SSH relay (VLA_ENDPOINT=tcp/127.0.0.1:17451)
+partition = "gpu"        # gpu-debug caps memory at 96 GB/user, shared with other Molmo servers
+time = "02:00:00"

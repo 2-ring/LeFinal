@@ -1,5 +1,4 @@
-"""Policy serving on Oscar (to be built).
+"""Serving a MolmoAct2 checkpoint on Oscar for the VLA controller (restart-based swap).
 
-Intended interface: serve a named deployment for config/vla.toml's endpoint; `reload(checkpoint)`
-swaps the served weights when learning.train promotes a new checkpoint.
+Job: autotune/deploy/oscar/serve.sbatch. Entry point: autotune.deploy.laptop.serve.
 """
