@@ -44,3 +44,12 @@ def test_help_image_marks_targets():
     image = np.zeros((720, 1280, 3), np.uint8)
     p = reset.plan(HOME, {"green plate": (0.20, 0.25, 0.015)}, CFG)
     assert reset.help_image(image, p, CameraModel.load()).any()
+
+
+def test_held_objects_follow_grasp_and_place_history():
+    from autotune.loop.cycle import held_objects
+    history = [{"subgoal": "move the open gripper above the red tape", "success": True},
+               {"subgoal": "grasp the red tape", "success": True}]
+    assert held_objects(history) == {"red tape"}
+    assert held_objects(history + [{"subgoal": "place the red tape in the clear bin", "success": True}]) == set()
+    assert held_objects([{"subgoal": "grasp the red tape", "success": False}]) == set()

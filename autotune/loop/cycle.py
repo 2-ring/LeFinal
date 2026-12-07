@@ -101,8 +101,8 @@ async def run_cycle(session, task: str, *, vla, astra, reset_controller, subgoal
     print(f"[cycle {cycle}] sub-goal: {goal.text}", flush=True)
     summary["subgoal"] = goal.text
 
-    # 2. SNAPSHOT
-    fixes = await asyncio.to_thread(scene.locate, obs.images["stand"], goal.objects, robot.camera_model, cfg, ask)
+    # 2. SNAPSHOT (an object the arm is holding is located at the gripper, not projected onto the table)
+    fixes = await locate_scene(obs, goal.objects, held_objects(history or []), robot, cfg, ask)
     start = snapshot.take(obs, fixes, log, f"cycle{cycle}-start")
     log.append("attempts.jsonl", {"phase": "snapshot", **tag, **start.to_dict()})
     missing = [n for n, f in fixes.items() if not f.visible]
@@ -125,7 +125,19 @@ async def run_cycle(session, task: str, *, vla, astra, reset_controller, subgoal
         log.append("attempts.jsonl", {"phase": "demo", **tag, "skipped": "dry run"})
         return _finish(log, {**summary, "outcome": "dry_run_stopped_before_reset"})
 
-    # 5. RESET
+    # 5. RESET (policy "none": continue from the scene as it is; the demo is judged from a fresh snapshot)
+    if cfg.policy in ("none", "arm"):
+        if cfg.policy == "arm":
+            await with_arm_reset(session, start)
+        now = await robot.observe()
+        fixes = await locate_scene(now, goal.objects, held_objects(history or []), robot, cfg, ask)
+        start = snapshot.take(now, fixes, log, f"cycle{cycle}-demo-start")
+        log.append("attempts.jsonl", {"phase": "reset", **tag, "policy": cfg.policy, "skipped": True,
+                                      "demo_start": start.to_dict()})
+        summary["reset"] = {"policy": cfg.policy}
+        judge = make_judge(goal, start, session, cfg, task, ask, vlm_verify)
+        return await _demo(session, astra, goal, cfg, task, judge, tag, summary, log)
+
     async def relocate(observation, names):
         found = await asyncio.to_thread(scene.locate, observation.images["stand"], names, robot.camera_model, cfg, ask)
         return scene.positions(found)
@@ -142,12 +154,46 @@ async def run_cycle(session, task: str, *, vla, astra, reset_controller, subgoal
         return _finish(log, {**summary, "outcome": "reset_failed"})
 
     # 6. ASTRA DEMO from the restored start
+    return await _demo(session, astra, goal, cfg, task, judge, tag, summary, log)
+
+
+async def _demo(session, astra, goal, cfg, task, judge, tag, summary, log) -> dict:
     demo = await attempt(session, astra, goal.text, cfg.astra_max_seconds, task, judge=judge,
                          tags={"phase": "demo", **tag})
     summary["demo"] = {"success": demo.success, "stopped_by": demo.stopped_by, "source": demo.verdict.source}
-    print(f"[cycle {cycle}] Astra demo {'succeeded' if demo.success else 'did not succeed'} "
+    print(f"[cycle {tag['cycle']}] Astra demo {'succeeded' if demo.success else 'did not succeed'} "
           f"({demo.verdict.source}: {demo.verdict.evidence})", flush=True)
     return _finish(log, {**summary, "outcome": "demo_succeeded" if demo.success else "demo_failed"})
+
+
+def held_objects(history: list[dict]) -> set[str]:
+    """Objects the arm should be holding: successfully grasped/lifted and not placed since."""
+    held: set[str] = set()
+    for h in history:
+        g = parse(h.get("subgoal") or "")
+        if g is None or not h.get("success"):
+            continue
+        if g.kind in ("grasp", "lift"):
+            held.add(g.obj)
+        elif g.kind in ("place", "place_at"):
+            held.discard(g.obj)
+    return held
+
+
+async def locate_scene(obs, names: list[str], held: set[str], robot, cfg, ask) -> dict:
+    """Locate the named objects: held ones at the gripper (RUA tool pose), the rest via the stand camera."""
+    on_table = [n for n in names if n not in held]
+    fixes = (await asyncio.to_thread(scene.locate, obs.images["stand"], on_table, robot.camera_model, cfg, ask)
+             if on_table else {})
+    for n in names:
+        if n in held and obs.tool is not None:
+            fixes[n] = scene.ObjectFix(n, True, None, 0.0, tuple(obs.tool))
+    return fixes
+
+
+async def with_arm_reset(session, start) -> None:
+    """Return the arm to the snapshot joints (objects are left where they are)."""
+    await session.lease.arm(session.arm).move_to_joints(list(start.joints), max_joint_speed=0.6)
 
 
 def _finish(log, summary: dict) -> dict:

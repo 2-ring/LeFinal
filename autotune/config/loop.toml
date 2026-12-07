@@ -14,6 +14,9 @@ contact_margin = 0.08           # gripper measured this much more open than comm
 lift_min_m = 0.05               # "lift X": gripper at least this far above X's starting top
 
 [reset]
+policy = "none"            # after a failed VLA attempt: "none" = Astra continues from the scene as it is
+                            # (nudged objects stay where they are); "arm" = arm back to the start pose first;
+                            # "full" = arm + objects restored to the snapshot (Astra moves / human help)
 object_tolerance_m = 0.03   # restored objects must be within this of their snapshot positions
 joint_tolerance_rad = 0.05  # restored arm joints must be within this of the snapshot
 reach_min_m = 0.18          # objects outside this band (distance from the base, table plane) need a human

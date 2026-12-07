@@ -34,6 +34,7 @@ class LoopConfig:
     reach_min_m: float
     reach_max_m: float
     objects: tuple[ObjectSpec, ...] = field(default_factory=tuple)
+    policy: str = "none"          # after a failed VLA attempt: none | arm | full (see config/loop.toml)
 
     def object(self, name: str) -> ObjectSpec | None:
         """The known object a sub-goal's wording refers to ("block" -> purple_block), if any."""
