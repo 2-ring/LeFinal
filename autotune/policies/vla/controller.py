@@ -4,7 +4,7 @@ Each step: observe (stand + wrist + joints, as in training) -> request an action
 remote MolmoAct2 server -> drop the steps that went stale during the request -> safety checks ->
 convert LeRobot degrees/percent to RUA radians/opening -> stream the steps at 30 Hz. RUA still
 enforces joint limits, tracking and trips on every goal; a background feeder resends the
-current goal while the next chunk is being computed, so the stream does not lapse.
+current goal while the next chunk is being computed, so the stream does not lapse (stream.py).
 
 Safety (config/vla.toml): refuse without the wrist camera; reject a chunk whose first played
 step is far from the current target (MolmoAct2 can jump 30-70 deg from unfamiliar poses);
@@ -18,7 +18,6 @@ import asyncio
 import os
 import time
 import tomllib
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,8 +25,9 @@ import cv2
 import numpy as np
 
 from autotune.policies.controller import AttemptResult
-from autotune.policies.vla.client import MolmoClient
+from autotune.policies.vla.client import MolmoClient, in_daemon_thread
 from autotune.policies.vla.safety import safe_steps
+from autotune.policies.vla.stream import JointStream, StreamRefused
 from autotune.paths import CONFIG_DIR
 from autotune.robot.robot import Observation, Session
 
@@ -41,6 +41,8 @@ class VLAConfig:
     deployment: str
     semantics: str
     encoding: str
+    connect_timeout_s: float
+    infer_timeout_s: float
     hz: int
     steps_per_chunk: int
     default_max_seconds: float
@@ -76,7 +78,7 @@ class VLAController:
 
     async def connect(self) -> None:
         if self._molmo is None:
-            self._molmo = await asyncio.to_thread(MolmoClient, self.cfg)
+            self._molmo = await in_daemon_thread(MolmoClient, self.cfg, timeout=self.cfg.connect_timeout_s)
 
     def close(self) -> None:
         if self._molmo is not None:
@@ -84,87 +86,58 @@ class VLAController:
             self._molmo = None
 
     async def attempt(self, session: Session, goal: str, max_seconds: float | None = None) -> AttemptResult:
-        from hebbian_rua.client.contract.station_api import StationStreamJointsCommand
-        from hebbian_rua.client.contract.station_api import CommandRefused
-
         robot, log, cfg = session.robot, session.log, self.cfg
-        await self.connect()
         started_ns = time.time_ns()
         deadline = time.monotonic() + (max_seconds or cfg.default_max_seconds)
         period = 1 / cfg.hz
-        operation = uuid.uuid4()
-        state = {"seq": 0, "goal": None, "open": False}
+        stream = JointStream(session.lease, session.arm, cfg.stream_max_joint_speed, period)
         stopped_by, report, chunks, streamed = "time_limit", "", 0, 0
-
-        async def send(joints: np.ndarray, opening: float) -> None:
-            """Open the stream on the first goal, then update it."""
-            if not state["open"]:
-                answer = await session.lease.send(session.arm, StationStreamJointsCommand(
-                    joints=[float(j) for j in joints], gripper_opening=float(opening),
-                    max_joint_speed=cfg.stream_max_joint_speed), operation_id=operation)
-                if isinstance(answer, CommandRefused):
-                    raise RuntimeError(f"stream refused: {answer.reason}: {answer.detail}")
-                state["open"] = True
-            else:
-                state["seq"] += 1
-                answer = await session.lease.update_stream_goal(
-                    operation, state["seq"], [float(j) for j in joints], gripper_opening=float(opening))
-                if isinstance(answer, CommandRefused):
-                    raise RuntimeError(f"stream goal refused: {answer.reason}: {answer.detail}")
-            state["goal"] = (joints, opening)
-
-        async def keep_alive() -> None:
-            """Resend the current goal while the next chunk is computed, so the stream does not lapse."""
-            while True:
-                await asyncio.sleep(period)
-                if state["open"] and state["goal"] is not None:
-                    await send(*state["goal"])
-
-        feeder = None
         try:
+            await self.connect()
             target = None  # current commanded pose in LeRobot units
             while time.monotonic() < deadline:
                 obs = await robot.observe()  # raises if the wrist (or stand) camera is unavailable
                 measured = obs.lerobot_state(robot.units)
                 current = measured if target is None else target
                 requested = time.monotonic()
-                actions = await asyncio.to_thread(self._molmo.chunk, policy_features(obs, measured), goal,
-                                                  obs.image_t_ns.get("stand", obs.t_ns) / 1e9)
+                actions = await in_daemon_thread(self._molmo.chunk, policy_features(obs, measured), goal,
+                                                 obs.image_t_ns.get("stand", obs.t_ns) / 1e9,
+                                                 timeout=cfg.infer_timeout_s)
                 latency = time.monotonic() - requested
                 stale = min(round(latency * cfg.hz), len(actions) - 1)
-                steps, jump = safe_steps(actions[stale:stale + cfg.steps_per_chunk], current, cfg)
+                steps, jump, problem = safe_steps(actions[stale:stale + cfg.steps_per_chunk], current, cfg)
                 chunks += 1
                 log.append("vla.jsonl", {"chunk": chunks, "latency_s": round(latency, 3), "stale_steps": stale,
-                                         "state": measured.round(2).tolist(), "first_action": actions[stale].round(2).tolist(),
-                                         "start_jump_deg": round(jump, 1), "rejected": steps is None,
+                                         "state": measured.round(2).tolist(),
+                                         "first_action": np.asarray(actions[stale]).round(2).tolist(),
+                                         "start_jump_deg": round(jump, 1), "rejected": problem,
                                          "played": None if steps is None else steps.round(2).tolist()})
                 if steps is None:
-                    stopped_by = "refused"
-                    report = f"chunk {chunks} started {jump:.0f} deg from the current pose (limit {cfg.max_start_jump_deg})"
+                    stopped_by, report = "refused", f"chunk {chunks} rejected: {problem}"
                     break
                 joints, openings = robot.units.from_lerobot(steps)
                 if self.dry_run:
                     await asyncio.sleep(len(steps) * period)
                     target = steps[-1]
                     continue
-                if feeder is None:
-                    await send(joints[0], openings[0])
-                    feeder = asyncio.create_task(keep_alive())
                 for j, g in zip(joints, openings):
                     tick = time.monotonic()
-                    await send(j, g)
+                    await stream.send(j, g)
                     streamed += 1
                     await asyncio.sleep(max(0.0, period - (time.monotonic() - tick)))
                 target = steps[-1]
+            stream.check()
             report = report or f"{chunks} chunks, {streamed} streamed steps" + (" (dry run)" if self.dry_run else "")
+        except StreamRefused as error:
+            stopped_by, report = "fault", f"stream refused: {error}"
+        except (TimeoutError, asyncio.TimeoutError):
+            stopped_by, report = "error", "MolmoAct2 server did not answer in time (relay or Oscar job down?)"
         except Exception as error:
-            stopped_by, report = ("fault" if "refused" in str(error) else "error"), f"{type(error).__name__}: {error}"
+            stopped_by, report = "error", f"{type(error).__name__}: {error}"
         finally:
-            if feeder is not None:
-                feeder.cancel()
-                await asyncio.gather(feeder, return_exceptions=True)
-            if state["open"]:
-                await session.lease.stop_arm(session.arm)  # end the stream; the arm holds where it is
+            problem = await stream.close()  # ends the stream; the arm holds where it is
+            if problem:
+                report = f"{report}; {problem}"
         finished_ns = time.time_ns()
         log.action(name="vla_stream", subgoal=goal, started_ns=started_ns, finished_ns=finished_ns, text=report,
                    is_error=stopped_by in ("fault", "error"), controller=self.name,

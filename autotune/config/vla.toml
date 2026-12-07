@@ -1,4 +1,4 @@
-# MolmoAct2 serving and streaming settings for autotune.controllers.vla.
+# MolmoAct2 serving and streaming settings for autotune.policies.vla.
 # Override the server with VLA_ENDPOINT / VLA_DEPLOYMENT (e.g. when serving a new checkpoint).
 
 [server]
@@ -6,6 +6,8 @@ endpoint = "tcp/127.0.0.1:17448"        # scripts/oscar/start.sh relay to the Os
 deployment = "lefinal-so101"            # base checkpoint; fine-tuned ones get their own deployment
 semantics = "so101-degrees-gripper-percent-v1"
 encoding = "jpeg"
+connect_timeout_s = 20.0    # connect + admit
+infer_timeout_s = 3.0       # one chunk request (warm ~0.3 s, cold ~1 s)
 
 [execution]
 hz = 30                     # action rate of the checkpoint (chunk = 30 steps = 1 s)

@@ -34,6 +34,9 @@ from autotune.robot.units import Units
 CAMERAS = tuple(k for k in robot_config()["cameras"] if k != "wrist_fps")  # ("stand", "wrist")
 
 
+PARK_TOLERANCE_RAD = 0.06  # arm joints must be this close to RUA's rest pose before torque is released
+
+
 class RobotNotReady(RuntimeError):
     pass
 
@@ -166,14 +169,21 @@ class Robot:
         return result
 
     async def park(self) -> bool:
-        """Rehome, then release torque only if the arm reached rest. Returns whether it did."""
+        """Rehome, then release torque only if the arm joints are measured at the rest pose.
+
+        The gripper is ignored (it may be holding something). Returns whether torque was released;
+        otherwise the arm is left holding wherever it stopped."""
         arm = self.station.arm(self.arm)
         if mode(await arm.state()) == "disabled":
             return True
         async with self.station.holding_lease("park") as lease:
             result = await lease.arm(self.arm).rehome()
-        if not (result.completed or "gripper" in (result.detail or "").lower()):
-            print(f"park: rehome {result.outcome}; leaving the arm holding: {(result.detail or '')[:160]}")
+        state = await arm.state()
+        rest, measured = np.array(state.rest_pose or [], float), np.array(state.measured_joints or [], float)
+        error = float(np.abs(measured - rest).max()) if rest.shape == measured.shape and rest.size else float("inf")
+        if error > PARK_TOLERANCE_RAD:
+            print(f"park: arm is {error:.3f} rad from rest after rehome ({result.outcome}: "
+                  f"{(result.detail or '')[:120]}); leaving it holding")
             return False
         await arm.disable()
         return True
