@@ -3,29 +3,26 @@
     async with Robot.connect() as robot:
         robot.require_ready(await robot.check())
         async with robot.session("task", controllers=["vla", "astra"]) as session:
-            result = await robot.attempt(session, controller, "grasp the purple block", max_seconds=20)
+            result = await autotune.loop.attempt(session, controller, "grasp the purple block", max_seconds=20)
         await robot.park()
 
 Robot owns the station connection and the things every controller needs: health checks,
 observations (cameras + joints + gripper on one clock, in RUA and LeRobot units), enabling,
-the lease, a recorded session, and a safe park. Controllers never talk to the station
-except through what the session gives them.
+the lease, a recorded session, and a safe park. It knows nothing about policies or judging;
+loop.attempt combines them. Controllers act only through what the session gives them.
 """
 
 from __future__ import annotations
 
-import asyncio
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
 from hebbian_rua import StationClient
 
-from autotune.judging.verifier import verify
-from autotune.policies.controller import AttemptResult, Controller
 from autotune.robot.sensing.camera_model import CameraModel
 from autotune.paths import STAND_CALIBRATION, robot_config
 from autotune.robot.recording.runlog import RunLog
@@ -141,12 +138,14 @@ class Robot:
             raise RobotNotReady(f"could not enable the arm: {detail[:200]}{hint}")
 
     @asynccontextmanager
-    async def session(self, task: str, controllers: Sequence[str]) -> AsyncIterator[Session]:
-        """Enabled arm, held lease, full recording; the run folder is finalised on exit."""
+    async def session(self, task: str, controllers: Sequence[str], *, enable: bool = True) -> AsyncIterator[Session]:
+        """Held lease and full recording (and an enabled arm unless enable=False, e.g. dry runs).
+        The run folder is finalised on exit; a failure there is reported, not raised over the original error."""
         log = RunLog(task, controllers, self.cameras)
         outcome: dict = {}
         try:
-            await self.enable()
+            if enable:
+                await self.enable()
             async with self.station.holding_lease(task, required_cameras=self.cameras) as lease:
                 await log.start_recording(self.station)
                 yield Session(self, lease, log, outcome)
@@ -154,19 +153,10 @@ class Robot:
             outcome["error"] = f"{type(error).__name__}: {error}"
             raise
         finally:
-            await log.finish(self.station, outcome)
-
-    async def attempt(self, session: Session, controller: Controller, goal: str,
-                      max_seconds: float | None = None, task: str | None = None) -> AttemptResult:
-        """A bounded controller attempt, judged from before/after views and recorded in attempts.jsonl."""
-        before = await self.observe()
-        result = await controller.attempt(session, goal, max_seconds)
-        await asyncio.sleep(0.3)  # let the scene settle before the "after" view
-        after = await self.observe()
-        result.verdict = await asyncio.to_thread(verify, goal, before.images, after.images,
-                                                 robot_result=result.report, task=task)
-        session.log.append("attempts.jsonl", {**asdict(result), "verdict": result.verdict.to_dict()})
-        return result
+            try:
+                await log.finish(self.station, outcome)
+            except Exception as error:
+                print(f"finalising the run log failed: {type(error).__name__}: {error} ({log.dir})")
 
     async def park(self) -> bool:
         """Rehome, then release torque only if the arm joints are measured at the rest pose.

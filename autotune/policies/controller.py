@@ -2,7 +2,7 @@
 
     result = await controller.attempt(session, goal, max_seconds=30)
 
-Controllers act and report; they do not judge success. Robot.attempt wraps any controller
+Controllers act and report; they do not judge success. loop.attempt wraps any controller
 with before/after observations, the verifier and an attempts.jsonl record.
 """
 
@@ -25,7 +25,7 @@ class AttemptResult:
     report: str                      # the controller's own account (Astra's finish text, VLA stop reason)
     stopped_by: str                  # "finished", "time_limit", "fault", "refused", "error"
     details: dict = field(default_factory=dict)
-    verdict: "Verdict | None" = None  # filled by Robot.attempt
+    verdict: "Verdict | None" = None  # filled by loop.attempt
 
     @property
     def success(self) -> bool:

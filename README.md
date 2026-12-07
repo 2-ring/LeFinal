@@ -294,7 +294,7 @@ autotune/
 ```
 
 `Robot` owns bring-up checks, observations (both cameras + joints + gripper on one clock), a
-fully recorded session, bounded and verified attempts, and safe parking. Two controllers:
+fully recorded session, and safe parking; `autotune.loop.attempt` runs a bounded, verified attempt with any controller. Two controllers:
 
 - **Astra** (`gpt-6.2-astra`) writes code against RUA's tools, with `locate` (pixel → robot
   frame from the calibrated stand camera) and a required `subgoal` label on every sequence.

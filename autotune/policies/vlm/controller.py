@@ -96,7 +96,20 @@ class AstraController:
         self.model, self.effort, self.max_turns = model, effort, max_turns
 
     async def attempt(self, session: Session, goal: str, max_seconds: float | None = None) -> AttemptResult:
-        """Astra works toward `goal` until it calls finish, a fault stops it, or the bounds run out."""
+        """Astra works toward `goal` until it calls finish, a fault stops it, or the bounds run out.
+        Never raises for a failed attempt: errors come back as stopped_by="error"."""
+        started_ns = time.time_ns()
+        deadline = None if max_seconds is None else time.monotonic() + max_seconds
+        report, stopped_by, turn = "", "finished", 0
+        try:
+            report, stopped_by, turn = await self._run(session, goal, deadline)
+        except Exception as error:
+            report, stopped_by = f"{type(error).__name__}: {error}", "error"
+        print(f"[astra] {report}", flush=True)
+        return AttemptResult(self.name, goal, started_ns, time.time_ns(), report, stopped_by,
+                             {"turns": turn, "model": self.model})
+
+    async def _run(self, session: Session, goal: str, deadline: float | None) -> tuple[str, str, int]:
         from openai import AsyncOpenAI
         from hebbian_rua.client.llm.openai import OpenAIRobotTools
 
@@ -108,16 +121,13 @@ class AstraController:
                         + (INSTRUCTIONS if robot.camera_model else ""))
         adapter = OpenAIRobotTools(tools)
         pending: list = [{"role": "user", "content": goal}]
-        previous_id, revisions, report, stopped_by = None, None, "", "finished"
-        started_ns = time.time_ns()
-        deadline = time.monotonic() + max_seconds if max_seconds else None
+        previous_id, revisions = None, None
+        cache_key = f"autotune-{uuid4()}"  # one key per attempt, so later turns reuse the cached prefix
         reasoning = {"summary": "auto", **({"effort": self.effort} if self.effort else {})}
         async with AsyncOpenAI(api_key=openai_api_key()) as client:
             for turn in count(1):
-                if turn > self.max_turns or (deadline and time.monotonic() > deadline):
-                    report = f"stopped at the limit ({turn - 1} turns)"
-                    stopped_by = "time_limit"
-                    break
+                if turn > self.max_turns or (deadline is not None and time.monotonic() > deadline):
+                    return f"stopped at the limit ({turn - 1} turns)", "time_limit", turn - 1
                 if revisions is None or await tools.observation_is_stale(revisions):
                     observation = await adapter.observe(wait_for_recovery=True)
                     pending.append(observation.message)
@@ -126,20 +136,13 @@ class AstraController:
                 t = time.time()
                 response = await client.responses.create(
                     model=self.model, instructions=instructions, tools=adapter.tools, input=pending,
-                    previous_response_id=previous_id, store=True, prompt_cache_key=f"lefinal-{uuid4()}"
-                    if previous_id is None else None, reasoning=reasoning)
+                    previous_response_id=previous_id, store=True, prompt_cache_key=cache_key, reasoning=reasoning)
                 log.save_response(turn, response, time.time() - t)
                 result = await adapter.execute(response, expected_revisions=revisions, include_model_output=False)
                 previous_id, pending = response.id, result.messages
                 session.outcome.update(astra_turns=turn, last_response_id=response.id)
                 if tools.finish_reason is not None:
-                    report = tools.finish_reason  # Astra's own claim; the verifier judges
-                    break
+                    return tools.finish_reason, "finished", turn  # Astra's own claim; the verifier judges
                 if rua_agent.must_stop_after_tools(result.results) or not result.results:
-                    report = response.output_text or "stopped after a fault or an uncertain outcome"
-                    stopped_by = "fault"
-                    break
+                    return response.output_text or "stopped after a fault or an uncertain outcome", "fault", turn
                 revisions = rua_agent.next_observation_revisions(revisions, result.results)
-        print(report, flush=True)
-        return AttemptResult(self.name, goal, started_ns, time.time_ns(), report, stopped_by,
-                             {"turns": turn, "model": self.model})

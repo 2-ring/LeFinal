@@ -4,4 +4,4 @@ Controllers that make bounded attempts at a goal through a Robot session: vlm/ (
 
 Run on the laptop (the VLA's model runs on Oscar via learning/serve). Interface (controller.py): `await controller.attempt(session, goal, max_seconds) -> AttemptResult`.
 
-Controllers act and report; judging is separate (Robot.attempt calls the verifier).
+Controllers act and report; judging is separate (autotune.loop.attempt calls the verifier).

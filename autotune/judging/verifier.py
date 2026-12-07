@@ -2,7 +2,7 @@
 
     verdict = verify("grasp the purple block", before_images, after_images, robot_result="stopped short")
 
-Images are {camera: BGR array or JPEG bytes}. Used live (Robot.attempt, to decide VLA retry vs
+Images are {camera: BGR array or JPEG bytes}. Used live (loop.attempt, to decide VLA retry vs
 Astra takeover) and offline (learning.data.label, from recorded frames). The robot's own report
 (e.g. the gripper stopping short of closed) is passed as evidence, and so is anything returned by
 `checks`: physical checks called as check(before, after, robot_result) -> str | None.

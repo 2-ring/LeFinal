@@ -94,7 +94,7 @@ class VLAController:
     async def attempt(self, session: Session, goal: str, max_seconds: float | None = None) -> AttemptResult:
         robot, log, cfg = session.robot, session.log, self.cfg
         started_ns = time.time_ns()
-        deadline = time.monotonic() + (max_seconds or cfg.default_max_seconds)
+        deadline = time.monotonic() + (cfg.default_max_seconds if max_seconds is None else max_seconds)
         period = 1 / cfg.hz
         stream = JointStream(session.lease, session.arm, cfg.stream_max_joint_speed, period,
                              on_send=lambda t, joints, opening: log.append(
