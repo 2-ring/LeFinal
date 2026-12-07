@@ -37,11 +37,13 @@ height_m = 0.03
 names = ["green plate", "plate"]
 height_m = 0.015
 footprint_radius_m = 0.09
+container = true
 
 [objects.clear_bin]
 names = ["clear plastic bin", "clear bin", "bin"]
 height_m = 0.12
 footprint_radius_m = 0.12
+container = true
 
 [objects.blue_tape]
 names = ["blue tape roll", "blue tape", "blue roll of tape"]

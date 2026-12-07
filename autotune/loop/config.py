@@ -16,6 +16,7 @@ class ObjectSpec:
     names: tuple[str, ...]
     height_m: float
     footprint_radius_m: float | None = None
+    container: bool = False   # moved only by a human during a full reset
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,6 @@ class LoopConfig:
 @cache
 def load(path: Path = CONFIG_DIR / "loop.toml") -> LoopConfig:
     raw = tomllib.loads(Path(path).read_text())
-    objects = tuple(ObjectSpec(key, tuple(v.get("names", [])), float(v["height_m"]), v.get("footprint_radius_m"))
+    objects = tuple(ObjectSpec(key, tuple(v.get("names", [])), float(v["height_m"]), v.get("footprint_radius_m"), bool(v.get("container", False)))
                     for key, v in raw.get("objects", {}).items())
     return LoopConfig(**raw["attempts"], **raw["geometry"], **raw["reset"], objects=objects)

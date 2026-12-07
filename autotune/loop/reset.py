@@ -48,7 +48,7 @@ def plan(snapshot: dict[str, tuple | None], current: dict[str, tuple | None], cf
             result.human.append({"object": name, "reason": "not found", "to": list(home)})
         elif np.hypot(now[0] - home[0], now[1] - home[1]) <= cfg.object_tolerance_m:
             result.in_place.append(name)
-        elif spec is not None and spec.footprint_radius_m is not None:
+        elif spec is not None and spec.container:
             result.human.append({"object": name, "reason": "container moved", "to": list(home)})
         elif not (in_reach(now, cfg) and in_reach(home, cfg)):
             result.human.append({"object": name, "reason": "outside the reach band", "to": list(home)})
