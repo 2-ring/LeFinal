@@ -2,7 +2,7 @@
 
 [station]
 url = "http://127.0.0.1:8792"
-work_dir = "data/autotune/rua-station"   # relative to the repo root; holds RUA traces and the station log
+work_dir = "/tmp/autotune-rua"   # absolute and short: RUA puts a Unix socket here (path limit 108 chars); holds traces + station log
 profile = "autotune/robot/station/so101.toml"
 
 [cameras]
