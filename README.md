@@ -236,3 +236,40 @@ A completion hold or rejected reply leaves Astra selected and the arm holding.
 To retry, switch to Molmo and back. A revoked request can finish in the background
 but its reply is discarded. The next Astra request waits for that call to finish.
 Controller changes and Astra decisions appear in the run's `events.jsonl`.
+
+## RUA station (Astra and VLA control)
+
+[RUA](https://github.com/Hebbian-Robotics/rua) 0.1.11 runs the follower arm and both cameras
+behind one safety-checked server (Cartesian IK, joint streaming, self-collision and
+table guards). Install its SDK into the rollout environment once:
+
+```bash
+uv pip install --python .venv/bin/python "hebbian-rua==0.1.11" "openai>=3.49" scipy
+```
+
+Station profile: `rua/so101.toml`. Day-to-day:
+
+| Task | Command |
+| --- | --- |
+| Write the servo gains RUA expects (after any LeRobot script) | `.venv/bin/python rua/set_gains.py` |
+| Start / stop / check the station | `bash rua/station.sh start` · `stop` · `status` |
+| Park safely (rehome, then release torque) | `.venv/bin/python rua/park.py` |
+
+Gotchas we hit:
+
+- **Cameras need separate USB connections.** RUA opens the stand camera at 1280×720 MJPG;
+  with the YUYV-only wrist camera on the same hub there is not enough bandwidth
+  (`No space left on device`). Put the stand camera on a laptop port of its own.
+- **Leave the `uvcvideo` quirks at default** (`4294967295`). The bandwidth quirk (128)
+  truncates the wrist camera's frames into green stripes.
+- **Wrist camera frame interval.** It reports 0/1, which RUA rejects; `station.sh` sets
+  15 fps with `rua/camera_interval.py`. Re-plugging the camera resets it.
+- **Enable fails with "startup hold goals differ"** when the shoulder rests one step past
+  its calibrated `range_min` (e.g. after folding the arm by hand). Lift the upper arm a
+  few degrees and retry.
+- **Profile offsets.** Elbow −0.19 rad: the team calibration's midpoint convention makes the
+  folded rest pose a self-collision in RUA's model. Gripper 0.74 rad: puts jaw contact just
+  past "closed", so an empty close reports reached and only an object stops it short.
+  `force_fraction` 0.3: RUA's default 0.1 suits a soft gripper; the rigid one drops blocks.
+- **One owner of the serial port.** Stop the station before running LeRobot scripts
+  (teleoperation, `rollout_molmo.py`, `set_gains.py`), and re-run `set_gains.py` afterwards.

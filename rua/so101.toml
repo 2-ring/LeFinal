@@ -1,0 +1,21 @@
+# RUA station profile for the team's Hiwonder SO-101 follower (hiwonder_follower_01).
+# Used by rua/station.sh; RUA merges it over its bundled "so101" profile.
+extends = "so101"
+name = "lefinal-so101"
+arms = ["arm"]
+
+[feetech]
+ports = { arm = "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5C4C124375-if00" }
+calibration_ids = { arm = "hiwonder_follower_01" }
+joint_signs = [1, 1, 1, 1, 1]
+# The team calibration (LeRobot 0.3.4 midpoint convention) reads the elbow ~11 deg more folded
+# than RUA's model; uncorrected, the folded rest pose is a self-collision trip.
+joint_offsets_radians = [0.0, 0.0, -0.19, 0.0, 0.0]
+# Puts jaw contact just past RUA's "closed" (0) so an empty close reports "reached" and only
+# an object makes it stop short. Measured with the wrist camera.
+gripper_offset_radians = 0.74
+
+[gripper]
+# RUA's default 0.1 (10% stall torque) is tuned for a soft TPU gripper; the stock rigid gripper
+# drops blocks on lift. Watch gripper temperature in the controller trace if raising further.
+force_fraction = 0.3
