@@ -1,19 +1,29 @@
-"""Where things live. Data stays under data/ (gitignored)."""
+"""Where things live, and the robot config. Data stays under data/ (gitignored)."""
 import os
+import tomllib
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PROFILE = ROOT / "rua" / "so101.toml"
+CONFIG_DIR = ROOT / "config"
 FOLLOWER_CALIBRATION_DIR = ROOT / "calibration" / "follower"
 STAND_CALIBRATION = ROOT / "calibration" / "stand" / "stand_camera.json"
-RUNS = ROOT / "data" / "robot_runs"
-DATASETS = ROOT / "data" / "robot_datasets"
+RUNS = ROOT / "data" / "runs"
+SHARDS = ROOT / "data" / "shards"
 CONFIG_ENV = ROOT / "config.env"
 
 
+@cache
+def robot_config() -> dict:
+    return tomllib.loads((CONFIG_DIR / "robot.toml").read_text())
+
+
+PROFILE = ROOT / robot_config()["station"]["profile"]
+
+
 def station_trace_dirs() -> list[Path]:
-    """Controller-trace folders of RUA stations this machine may be running (newest setup first)."""
-    candidates = [os.environ.get("RUA_WORK_DIR"), ROOT / "data" / "rua-station", "/tmp/rua-station"]
+    """Controller-trace folders of RUA stations this machine may be running (configured one first)."""
+    candidates = [os.environ.get("RUA_WORK_DIR"), ROOT / robot_config()["station"]["work_dir"], "/tmp/rua-station"]
     return [Path(c) / "traces" / "controller" for c in candidates if c and (Path(c) / "traces" / "controller").exists()]
 
 

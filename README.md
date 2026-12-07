@@ -247,13 +247,14 @@ table guards). Install its SDK into the rollout environment once:
 uv pip install --python .venv/bin/python "hebbian-rua==0.1.11" "openai>=3.49" scipy
 ```
 
-Station profile: `rua/so101.toml`. Day-to-day:
+Station and camera settings: `config/robot.toml`; station profile:
+`lefinal_robot/robot/station/so101.toml`. Day-to-day:
 
 | Task | Command |
 | --- | --- |
-| Write the servo gains RUA expects (after any LeRobot script) | `.venv/bin/python rua/set_gains.py` |
-| Start / stop / check the station | `bash rua/station.sh start` · `stop` · `status` |
-| Park safely (rehome, then release torque) | `.venv/bin/python rua/park.py` |
+| Write the servo gains RUA expects (after any LeRobot script) | `.venv/bin/python -m lefinal_robot.robot.station.set_gains` |
+| Start / stop / check the station | `bash deploy/laptop/station.sh start` · `stop` · `status` |
+| Park safely (rehome, then release torque) | `.venv/bin/python -m lefinal_robot.robot.station.park` |
 
 Gotchas we hit:
 
@@ -262,8 +263,8 @@ Gotchas we hit:
   (`No space left on device`). Put the stand camera on a laptop port of its own.
 - **Leave the `uvcvideo` quirks at default** (`4294967295`). The bandwidth quirk (128)
   truncates the wrist camera's frames into green stripes.
-- **Wrist camera frame interval.** It reports 0/1, which RUA rejects; `station.sh` sets
-  15 fps with `rua/camera_interval.py`. Re-plugging the camera resets it.
+- **Wrist camera frame interval.** It reports 0/1, which RUA rejects; the station script sets
+  15 fps (`wrist_fps` in `config/robot.toml`). Re-plugging the camera resets it.
 - **Enable fails with "startup hold goals differ"** when the shoulder rests one step past
   its calibrated `range_min` (e.g. after folding the arm by hand). Lift the upper arm a
   few degrees and retry.
@@ -272,36 +273,48 @@ Gotchas we hit:
   past "closed", so an empty close reports reached and only an object stops it short.
   `force_fraction` 0.3: RUA's default 0.1 suits a soft gripper; the rigid one drops blocks.
 - **One owner of the serial port.** Stop the station before running LeRobot scripts
-  (teleoperation, `rollout_molmo.py`, `set_gains.py`), and re-run `set_gains.py` afterwards.
+  (teleoperation, `rollout_molmo.py`, `set_gains`), and re-run `set_gains` afterwards.
 
 ## Run a goal with Astra or the VLA
 
-`lefinal_robot` is one interface to the arm behind the RUA station. `Robot` owns bring-up
-checks, observations (both cameras + joints + gripper on one clock), the lease, a fully
-recorded session and safe parking. Two controllers act through it:
+`lefinal_robot/` is organised by role; each folder has a short README.
+
+```
+lefinal_robot/
+  robot/      the body: station/ (RUA bring-up), sensing/ (stand camera, calibration, FK),
+              recording/ (recorder, run log), units.py, robot.py (Robot)
+  policies/   who acts: controller.py (protocol), vlm/ (Astra), vla/ (MolmoAct2)
+  judging/    verifier: did the sub-goal succeed?
+  learning/   data/ (runs → LeRobot shards), serve/ and train/ (Oscar, to be built)
+  loop/       VLA-first improvement loop (to be built)
+config/       robot.toml, vla.toml, loop.toml
+deploy/       laptop/ entry points, oscar/ job scripts (to come)
+```
+
+`Robot` owns bring-up checks, observations (both cameras + joints + gripper on one clock), a
+fully recorded session, bounded and verified attempts, and safe parking. Two controllers:
 
 - **Astra** (`gpt-6.2-astra`) writes code against RUA's tools, with `locate` (pixel → robot
   frame from the calibrated stand camera) and a required `subgoal` label on every sequence.
   Needs `OPENAI_API_KEY` in the shell or `config.env`.
-- **VLA** (MolmoAct2) streams action chunks through RUA's `stream_joints`. Server settings
-  and safety limits are in `config/vla.toml`; `VLA_ENDPOINT` / `VLA_DEPLOYMENT` switch to
-  another served checkpoint.
+- **VLA** (MolmoAct2) streams action chunks through RUA's `stream_joints`. Server settings and
+  safety limits are in `config/vla.toml`; `VLA_ENDPOINT` / `VLA_DEPLOYMENT` switch checkpoints.
 
 ```bash
-bash rua/station.sh start
-.venv/bin/python scripts/run_robot.py --controller astra "Pick up the purple block and put it on the green plate."
-.venv/bin/python scripts/run_robot.py --controller vla --max-seconds 20 "grasp the purple block"
-.venv/bin/python scripts/run_robot.py --controller vla,astra "grasp the purple block"   # VLA first, Astra takes over
-.venv/bin/python scripts/run_robot.py --controller vla --dry-run "grasp the purple block" # streams nothing
+bash deploy/laptop/station.sh start
+.venv/bin/python deploy/laptop/run_robot.py --controller astra "Pick up the purple block and put it on the green plate."
+.venv/bin/python deploy/laptop/run_robot.py --controller vla --max-seconds 20 "grasp the purple block"
+.venv/bin/python deploy/laptop/run_robot.py --controller vla,astra "grasp the purple block"   # VLA first, Astra takes over
+.venv/bin/python deploy/laptop/run_robot.py --controller vla --dry-run "grasp the purple block" # streams nothing
 ```
 
-Every run lands in `data/robot_runs/<time>-<goal>/` (video frames, 50 Hz joints, state,
-every action with its controller, sub-goal and time span, Astra's reasoning, VLA chunks, and
-a verified outcome per attempt in `attempts.jsonl`). Turning runs into training data:
+Every run lands in `data/runs/<time>-<goal>/` (video frames, 50 Hz joints, state, every action
+with its controller, sub-goal and time span, Astra's reasoning, VLA chunks, and a verified
+outcome per attempt in `attempts.jsonl`). Turning runs into training data:
 
 | Step | Command |
 | --- | --- |
-| Clean (drop holds, 30 Hz) and label sub-goal segments | `.venv/bin/python -m lefinal_robot.data.label RUN` |
-| Preview the cleaned episode | `.venv/bin/python -m lefinal_robot.data.preview RUN` |
-| Export to LeRobot (MolmoAct2 format, + `train_norm.json`) | `.venv/bin/python -m lefinal_robot.data.export --name NAME [--only-success] [--controller astra] RUN…` |
-| Check / redo the stand-camera calibration | `.venv/bin/python -m lefinal_robot.stand_calibration check` · `collect` (moves the arm; red tape on the fixed jaw's tip) |
+| Clean (drop holds, 30 Hz) and label sub-goal segments | `.venv/bin/python deploy/laptop/process_run.py RUN [RUN…]` |
+| … plus an episode preview video | add `--preview` |
+| … plus a LeRobot dataset (MolmoAct2 format + `train_norm.json`) in `data/shards/NAME` | add `--export NAME [--only-success] [--controller astra]` |
+| Check / redo the stand-camera calibration | `.venv/bin/python -m lefinal_robot.robot.sensing.stand_calibration check` · `collect` (moves the arm; red tape on the fixed jaw's tip) |
