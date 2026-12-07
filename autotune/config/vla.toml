@@ -6,7 +6,7 @@ endpoint = "tcp/127.0.0.1:17448"        # scripts/oscar/start.sh relay to the Os
 deployment = "lefinal-so101"            # base checkpoint; fine-tuned ones get their own deployment
 semantics = "so101-degrees-gripper-percent-v1"
 encoding = "jpeg"
-connect_timeout_s = 20.0    # connect + admit
+connect_timeout_s = 60.0    # connect + admit (a cold server can take 20+ s)
 infer_timeout_s = 3.0       # one chunk request (warm ~0.3 s, cold ~1 s)
 
 [execution]

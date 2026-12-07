@@ -83,12 +83,22 @@ class VLAController:
         self.cfg = config or VLAConfig.load()
         self.dry_run = dry_run
         self._molmo: MolmoClient | None = None
+        self._connecting: asyncio.Future | None = None
 
     async def connect(self) -> None:
-        if self._molmo is None:
-            self._molmo = await in_daemon_thread(MolmoClient, self.cfg, timeout=self.cfg.connect_timeout_s)
+        """Connect once. A connect that outlives connect_timeout_s keeps going and is reused by the next
+        attempt: the server admits one client per deployment, so a second connect would be refused."""
+        if self._molmo is not None:
+            return
+        if self._connecting is None or (self._connecting.done() and self._connecting.exception()):
+            self._connecting = asyncio.ensure_future(in_daemon_thread(MolmoClient, self.cfg, timeout=600))
+        self._molmo = await asyncio.wait_for(asyncio.shield(self._connecting), self.cfg.connect_timeout_s)
 
     def close(self) -> None:
+        if self._molmo is None and self._connecting is not None and self._connecting.done() \
+                and not self._connecting.exception():
+            self._molmo = self._connecting.result()
+        self._connecting = None
         if self._molmo is not None:
             self._molmo.close()
             self._molmo = None
