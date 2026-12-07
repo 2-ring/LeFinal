@@ -16,7 +16,8 @@ default_max_seconds = 20    # bound on one attempt
 max_stale_replans = 3       # consecutive too-stale chunks before the attempt stops
 
 [safety]
-max_start_jump_deg = 25.0   # reject a chunk whose first played step is further than this from the current target
+max_start_jump_deg = 45.0   # reject a chunk whose first played step is further than this from the current target
+max_rejected_replans = 3    # consecutive rejected chunks (re-planned each time) before the attempt stops
 max_step_deg = 2.2          # per-step joint change cap: 2.2 deg x 30 Hz = 66 deg/s, under the stream cap (1.2 rad/s = 69 deg/s)
 max_gripper_step_pct = 8.0  # per-step gripper change cap
 stream_max_joint_speed = 1.2  # rad/s, enforced by RUA for the whole stream

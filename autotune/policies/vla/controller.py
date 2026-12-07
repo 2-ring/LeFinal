@@ -49,6 +49,7 @@ class VLAConfig:
     default_max_seconds: float
     max_stale_replans: int
     max_start_jump_deg: float
+    max_rejected_replans: int
     max_step_deg: float
     max_gripper_step_pct: float
     stream_max_joint_speed: float
@@ -99,7 +100,7 @@ class VLAController:
         stream = JointStream(session.lease, session.arm, cfg.stream_max_joint_speed, period,
                              on_send=lambda t, joints, opening: log.append(
                                  "stream_goals.jsonl", {"t_ns": t, "joints": joints, "gripper_opening": opening}))
-        stopped_by, report, chunks, streamed, stale_replans = "time_limit", "", 0, 0, 0
+        stopped_by, report, chunks, streamed, stale_replans, rejected_run = "time_limit", "", 0, 0, 0, 0
         try:
             await self.connect()  # a cold first connect takes ~12 s; it doesn't count against the budget
             deadline = time.monotonic() + budget
@@ -131,9 +132,13 @@ class VLAController:
                                          "first_action": np.asarray(actions[stale]).round(2).tolist(),
                                          "start_jump_deg": round(jump, 1), "rejected": problem,
                                          "played": None if steps is None else steps.round(2).tolist()})
-                if steps is None:
-                    stopped_by, report = "refused", f"chunk {chunks} rejected: {problem}"
-                    break
+                if steps is None:  # re-plan from a fresh observation; give up only after several in a row
+                    rejected_run += 1
+                    if rejected_run > cfg.max_rejected_replans:
+                        stopped_by, report = "refused", f"{rejected_run} consecutive chunks rejected; last: {problem}"
+                        break
+                    continue
+                rejected_run = 0
                 joints, openings = robot.units.from_lerobot(steps)
                 if self.dry_run:
                     await asyncio.sleep(len(steps) * period)
