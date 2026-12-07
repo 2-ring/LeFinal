@@ -7,7 +7,7 @@ format of scripts/prepare_diverse_molmo.py:
 Also writes train_norm.json (per-feature stats, the trainer's normalisation input) and
 segments.json (provenance and verdict per episode).
 
-Usage: .venv/bin/python -m lefinal_robot.data.export --name NAME [--only-success] RUN [RUN ...]
+Usage: .venv/bin/python -m lefinal_robot.data.export --name NAME [--only-success] [--controller astra|vla] RUN [RUN ...]
 """
 
 from __future__ import annotations
@@ -32,7 +32,8 @@ def policy_image(bgr: np.ndarray) -> np.ndarray:
     return cv2.resize(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), (SIZE, SIZE), interpolation=cv2.INTER_AREA)
 
 
-def export(runs: list[Path], name: str, only_success: bool = False, min_ticks: int = 10) -> Path:
+def export(runs: list[Path], name: str, only_success: bool = False, min_ticks: int = 10,
+           controller: str | None = None) -> Path:
     root = DATASETS / name
     if root.exists():
         raise SystemExit(f"{root} exists; choose another name")
@@ -52,7 +53,8 @@ def export(runs: list[Path], name: str, only_success: bool = False, min_ticks: i
             verdict = seg.get("verdict") or {}
             ok = bool(verdict.get("success"))
             ticks = np.where(segment_of_tick == seg["index"])[0]
-            if len(ticks) < min_ticks or (only_success and not ok):
+            source = seg.get("controller", "astra")
+            if len(ticks) < min_ticks or (only_success and not ok) or (controller and source != controller):
                 continue
             for i in ticks:
                 frame = {"observation.state": state[i], "action": action[i], "task": seg["subgoal"]}
@@ -60,7 +62,7 @@ def export(runs: list[Path], name: str, only_success: bool = False, min_ticks: i
                 dataset.add_frame(frame)
             dataset.save_episode()
             columns["observation.state"].append(state[ticks]); columns["action"].append(action[ticks])
-            provenance.append({"episode": len(provenance), "run": run.name, "segment": seg["index"],
+            provenance.append({"episode": len(provenance), "run": run.name, "segment": seg["index"], "controller": source,
                                "subgoal": seg["subgoal"], "success": ok, "frames": int(len(ticks)),
                                "scene_effect": verdict.get("scene_effect"), "robot_result": seg["robot_result"]})
             print(f"episode {len(provenance) - 1}: {'OK  ' if ok else 'FAIL'} {seg['subgoal']} ({len(ticks)} frames)", flush=True)
@@ -85,5 +87,6 @@ if __name__ == "__main__":
     parser.add_argument("--name", required=True)
     parser.add_argument("--only-success", action="store_true", help="Only segments the verifier judged successful")
     parser.add_argument("--min-ticks", type=int, default=10)
+    parser.add_argument("--controller", choices=["astra", "vla"], help="Only segments produced by this controller")
     a = parser.parse_args()
-    export(a.runs, a.name, a.only_success, a.min_ticks)
+    export(a.runs, a.name, a.only_success, a.min_ticks, a.controller)

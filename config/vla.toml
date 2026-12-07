@@ -1,0 +1,19 @@
+# MolmoAct2 serving and streaming settings for lefinal_robot.controllers.vla.
+# Override the server with VLA_ENDPOINT / VLA_DEPLOYMENT (e.g. when serving a new checkpoint).
+
+[server]
+endpoint = "tcp/127.0.0.1:17448"        # scripts/oscar/start.sh relay to the Oscar job
+deployment = "lefinal-so101"            # base checkpoint; fine-tuned ones get their own deployment
+semantics = "so101-degrees-gripper-percent-v1"
+encoding = "jpeg"
+
+[execution]
+hz = 30                     # action rate of the checkpoint (chunk = 30 steps = 1 s)
+steps_per_chunk = 15        # play this many steps of each chunk, then re-plan from a fresh observation
+default_max_seconds = 20    # bound on one attempt
+
+[safety]
+max_start_jump_deg = 25.0   # reject a chunk whose first played step is further than this from the current target
+max_step_deg = 3.0          # per-step joint change cap (3 deg at 30 Hz = 90 deg/s)
+max_gripper_step_pct = 8.0  # per-step gripper change cap
+stream_max_joint_speed = 1.2  # rad/s, enforced by RUA for the whole stream
