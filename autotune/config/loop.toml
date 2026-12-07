@@ -27,6 +27,7 @@ reach_max_m = 0.38
 [objects.purple_block]
 names = ["purple block", "block"]
 height_m = 0.035
+footprint_radius_m = 0.025   # "place X on the purple block" (stacking)
 
 [objects.red_tape]
 names = ["red tape", "red roll of tape", "tape roll", "tape"]
@@ -41,3 +42,8 @@ footprint_radius_m = 0.09
 names = ["clear plastic bin", "clear bin", "bin"]
 height_m = 0.12
 footprint_radius_m = 0.12
+
+[objects.blue_tape]
+names = ["blue tape roll", "blue tape", "blue roll of tape"]
+height_m = 0.025
+footprint_radius_m = 0.035   # the roll's opening: "place X in the blue tape roll"
