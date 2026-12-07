@@ -102,5 +102,6 @@ def test_the_vlm_decides_with_geometry_as_evidence(tmp_path):
     (tmp_path / "default").mkdir()
     run(tmp_path / "default", tool=(0.305, -0.05, 0.10), subgoal=goal, seen=seen_default)
     assert not seen_default[0]                                                        # default: images only
-    summary, phases, _ = run(tmp_path, tool=(0.40, -0.05, 0.10), subgoal=goal, vlm_says=True)
+    (tmp_path / "yes").mkdir()
+    summary, phases, _ = run(tmp_path / "yes", tool=(0.40, -0.05, 0.10), subgoal=goal, vlm_says=True)
     assert summary["outcome"] == "vla_succeeded"                                      # VLM said yes
