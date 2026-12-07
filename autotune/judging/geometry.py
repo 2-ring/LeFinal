@@ -12,17 +12,17 @@ Positions are robot-frame metres. Objects are located by pointing in the calibra
     place X on/in Y   X located within Y's footprint (known radius around Y's centre), jaws not on it
     place X at (x, y) X located within moved_tolerance_m of (x, y)  (reset tasks)
 
-A check returns success=None when it cannot decide (an input is missing); combine() then falls
-back to the VLM. Where a check decides, geometry wins.
+These are EVIDENCE for the VLM judge (judging.verifier), never the verdict: evidence() turns the
+measurements into lines for the VLM prompt. A check's success field says what the measurements
+alone would suggest; success=None means an input is missing.
 """
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 
 import numpy as np
 
-from autotune.judging.verifier import Verdict
 from autotune.loop.config import LoopConfig
 from autotune.loop.vocabulary import SubGoal
 
@@ -121,9 +121,33 @@ def check(goal: SubGoal, before: dict, after: dict, tool, commanded: float | Non
     return GeoResult(None, f"no geometric check for {goal.kind}")
 
 
-def combine(geo: GeoResult | None, vlm: Verdict) -> Verdict:
-    """Geometry decides where it can; otherwise the VLM verdict stands."""
-    if geo is None or geo.success is None:
-        return Verdict(vlm.success, vlm.evidence, vlm.scene_effect, vlm.error, "vlm",
-                       None if geo is None else asdict(geo), None)
-    return Verdict(geo.success, geo.evidence, vlm.scene_effect, None, "geometry", asdict(geo), vlm.to_dict())
+def evidence(goal: SubGoal, before: dict, after: dict, tool, commanded: float | None, measured: float | None,
+             cfg: LoopConfig) -> tuple[list[str], dict]:
+    """Measurement lines for the VLM prompt, and the raw measurements to record with the verdict."""
+    result = check(goal, before, after, tool, commanded, measured, cfg)
+    lines, data = [], dict(result.measurements)
+    obj_before, obj_after = before.get(goal.obj), after.get(goal.obj)
+    reference = obj_after if obj_after is not None else obj_before
+    if tool is not None and reference is not None:
+        d, dz = _xy_distance(tool, reference), float(tool[2] - reference[2])
+        lines.append(f"gripper tip is {100 * d:.1f} cm from the {goal.obj} in the table plane and "
+                     f"{100 * dz:.1f} cm above its top")
+        data |= {"tool_xy_distance_m": d, "tool_height_above_object_m": dz}
+    if obj_before is not None and obj_after is not None:
+        moved = _xy_distance(obj_before, obj_after)
+        lines.append(f"the {goal.obj} is {100 * moved:.1f} cm from where it started")
+        data["object_moved_m"] = moved
+    elif obj_before is not None and obj_after is None:
+        lines.append(f"the {goal.obj} was not found on the table in the latest stand image")
+    if measured is not None:
+        contact = gripper_contact(commanded, measured, cfg.contact_margin)
+        lines.append(f"gripper opening {measured:.2f} (0 closed .. 1 open)"
+                     + ("" if commanded is None else f", last commanded {commanded:.2f}")
+                     + ("" if contact is None else f"; jaws {'stopped on something' if contact else 'not blocked'}"))
+        data |= {"gripper_measured": measured, "gripper_commanded": commanded, "contact": contact}
+    if goal.kind == "place" and result.measurements.get("xy_distance_m") is not None:
+        spec = cfg.object(goal.target)
+        lines.append(f"the {goal.obj} is {100 * result.measurements['xy_distance_m']:.1f} cm from the {goal.target}'s "
+                     f"centre (its footprint radius is about {100 * spec.footprint_radius_m:.0f} cm)")
+    data["geometry_suggests"] = result.success
+    return lines, data

@@ -3,7 +3,7 @@
     result = await attempt(session, controller, "grasp the purple block", max_seconds=20)
 
 The building block of the improvement loop. Works for any controller. The judge defaults to the
-VLM verifier; the sub-goal cycle passes one that combines geometric checks with it. The result,
+VLM verifier; the sub-goal cycle passes one that adds geometric evidence. The result,
 verdict and any tags (e.g. {"phase": "vla_attempt", "cycle": 3}) go to the run's attempts.jsonl.
 """
 

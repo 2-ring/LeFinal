@@ -6,7 +6,7 @@
 1. Propose the next vocabulary sub-goal (Astra, low effort), unless one is given.
 2. Snapshot the start: measured arm joints + gripper, and the named objects located in the stand camera.
 3. The VLA attempts it (bounded), tagged with the served checkpoint (config/vla.toml deployment).
-4. Judge: geometric checks where the sub-goal defines one (judging.geometry), the VLM for the rest.
+4. Judge: the VLM decides; geometric measurements (judging.geometry) are passed to it as evidence.
 5. On failure, reset to the snapshot: Astra re-places moved objects (controller "reset", never training
    data), a human is asked once for anything out of reach, the arm returns to the snapshot joints, and
    the restored scene is checked against the snapshot.
@@ -58,19 +58,19 @@ def last_commanded_gripper(run_dir, since_ns: int) -> float | None:
 
 
 def make_judge(goal: SubGoal, start: snapshot.Snapshot, session, cfg, task: str, ask=None, vlm_verify=None):
-    """Judge = geometric check where defined (wins) + VLM verdict (always recorded)."""
+    """The VLM decides; geometry (re-located objects, tool pose, gripper) is passed to it as evidence."""
     camera = session.robot.camera_model
     vlm_verify = vlm_verify or vlm_verify_default
 
     async def judge(before, after, result):
         fixes = await asyncio.to_thread(scene.locate, after.images["stand"], goal.objects, camera, cfg, ask)
         commanded = last_commanded_gripper(session.log.dir, result.started_ns)
-        geo = geometry.check(goal, start.positions(), scene.positions(fixes), after.tool, commanded, after.gripper, cfg)
-        vlm = await asyncio.to_thread(vlm_verify, goal.text, before.images, after.images,
-                                      robot_result=result.report, task=task)
-        verdict = geometry.combine(geo, vlm)
-        verdict.geometry = {**(verdict.geometry or {}), "objects_after": {n: f.to_dict() for n, f in fixes.items()},
-                            "tool_after": after.tool, "commanded_gripper": commanded, "measured_gripper": after.gripper}
+        lines, measurements = geometry.evidence(goal, start.positions(), scene.positions(fixes), after.tool,
+                                                commanded, after.gripper, cfg)
+        verdict = await asyncio.to_thread(vlm_verify, goal.text, before.images, after.images,
+                                          robot_result=result.report, task=task, evidence=lines)
+        verdict.geometry = {**measurements, "evidence": lines,
+                            "objects_after": {n: f.to_dict() for n, f in fixes.items()}, "tool_after": after.tool}
         return verdict
     return judge
 

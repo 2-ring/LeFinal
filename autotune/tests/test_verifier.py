@@ -32,7 +32,7 @@ def test_physical_checks_reach_the_prompt_and_client_errors_are_unknown(monkeypa
     verdict = verify("grasp the block", {"stand": image}, {"stand": image},
                      checks=[lambda before, after, result: "gripper stopped at 0.95 rad", lambda *a: None])
     assert verdict.success is True
-    assert "Physical check: gripper stopped at 0.95 rad" in sent["prompt"]
+    assert "  - gripper stopped at 0.95 rad" in sent["prompt"] and "Measurements" in sent["prompt"]
 
     class Broken:
         def create(self, **kwargs):

@@ -1,5 +1,4 @@
 from autotune.judging import geometry
-from autotune.judging.verifier import Verdict
 from autotune.loop import config
 from autotune.loop.vocabulary import parse
 
@@ -52,9 +51,11 @@ def test_check_dispatches_by_kind_and_place_at():
     assert geometry.check(goal, {"purple block": BLOCK, "green plate": PLATE}, after, None, 1.0, 1.0, CFG).success is True
 
 
-def test_geometry_wins_where_defined_else_vlm():
-    vlm = Verdict(False, "VLM says no", "none")
-    decided = geometry.combine(geometry.GeoResult(True, "geo says yes"), vlm)
-    assert decided.success is True and decided.source == "geometry" and decided.vlm["success"] is False
-    undecided = geometry.combine(geometry.GeoResult(None, "missing"), vlm)
-    assert undecided.success is False and undecided.source == "vlm"
+def test_geometry_is_evidence_for_the_vlm_not_a_verdict():
+    goal = parse("move the open gripper above the purple block")
+    lines, data = geometry.evidence(goal, {"purple block": BLOCK}, {"purple block": BLOCK}, (0.33, -0.05, 0.10),
+                                    0.9, 0.95, CFG)
+    assert any("3.0 cm from the purple block in the table plane" in line for line in lines)
+    assert any("gripper opening 0.95" in line for line in lines)
+    assert data["geometry_suggests"] in (True, False) and "success" not in data
+    assert not hasattr(geometry, "combine")
