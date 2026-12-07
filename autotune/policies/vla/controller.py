@@ -94,14 +94,15 @@ class VLAController:
     async def attempt(self, session: Session, goal: str, max_seconds: float | None = None) -> AttemptResult:
         robot, log, cfg = session.robot, session.log, self.cfg
         started_ns = time.time_ns()
-        deadline = time.monotonic() + (cfg.default_max_seconds if max_seconds is None else max_seconds)
+        budget = cfg.default_max_seconds if max_seconds is None else max_seconds
         period = 1 / cfg.hz
         stream = JointStream(session.lease, session.arm, cfg.stream_max_joint_speed, period,
                              on_send=lambda t, joints, opening: log.append(
                                  "stream_goals.jsonl", {"t_ns": t, "joints": joints, "gripper_opening": opening}))
         stopped_by, report, chunks, streamed, stale_replans = "time_limit", "", 0, 0, 0
         try:
-            await self.connect()
+            await self.connect()  # a cold first connect takes ~12 s; it doesn't count against the budget
+            deadline = time.monotonic() + budget
             target = None  # current commanded pose in LeRobot units
             while time.monotonic() < deadline:
                 obs = await robot.observe()  # raises if the wrist (or stand) camera is unavailable
