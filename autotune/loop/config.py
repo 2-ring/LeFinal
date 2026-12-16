@@ -34,6 +34,7 @@ class LoopConfig:
     joint_tolerance_rad: float
     reach_min_m: float
     reach_max_m: float
+    vla_check_seconds: float = 3
     comfortable_hover_m: float = 0.05   # warn when a straight-down hover this far above an object is unreachable
     objects: tuple[ObjectSpec, ...] = field(default_factory=tuple)
     policy: str = "none"                # after a failed VLA attempt: none | arm | full (see config/loop.toml)

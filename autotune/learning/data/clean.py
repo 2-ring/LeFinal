@@ -18,7 +18,7 @@ Rules, in order:
      trace) and commanded gripper (the latest gripper command or stream goal) one tick later.
 Nothing is smoothed or time-warped: every observation is a real frame at its real time.
 
-Output: <run>/clean/timeline.npz and <run>/clean/report.json
+Output: <run>/clean/timeline.npz, feedback.npz (including holds) and report.json
 Usage: .venv/bin/python -m autotune.learning.data.clean <run folder>
 """
 
@@ -64,15 +64,16 @@ def load_trace(run: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def commanded_gripper(run: Path, t_measured: np.ndarray, g_measured: np.ndarray):
-    """Step function of the commanded gripper opening: RUA gripper commands (angle / open angle)
+    """Step function of the commanded gripper opening: RUA gripper commands (profile angles)
     and VLA stream goals, each from its own time. Before the first command: the measured opening."""
-    from autotune.robot.units import GRIPPER_OPEN_RAD
+    from autotune.robot.units import GripperTravel
 
+    travel = GripperTravel.for_run(run)
     events = []
     for record in load_jsonl(run / "commands.jsonl") if (run / "commands.jsonl").exists() else []:
         command = record.get("command") or {}
         if command.get("kind") == "gripper" and command.get("target_angle_radians") is not None:
-            events.append((int(record["accepted_unix_nano"]), command["target_angle_radians"] / GRIPPER_OPEN_RAD))
+            events.append((int(record["accepted_unix_nano"]), travel.opening(command["target_angle_radians"])))
     for goal in load_jsonl(run / "stream_goals.jsonl") if (run / "stream_goals.jsonl").exists() else []:
         if goal.get("gripper_opening") is not None:
             events.append((int(goal["t_ns"]), float(goal["gripper_opening"])))
@@ -158,6 +159,8 @@ def clean(run: Path, fps: int = FPS) -> dict:
                 rows[f"frame_{c}"].append(files[c])
 
     out = run / "clean"; out.mkdir(exist_ok=True)
+    # Keep native-rate feedback for checking pauses that the motion mask removed.
+    np.savez(out / "feedback.npz", joint_ns=t_j, joints=q_meas, gripper_ns=t_g, gripper=g)
     np.savez(out / "timeline.npz", **{k: np.array(v) for k, v in rows.items()})
     total = (t_j[-1] - t_j[0]) / 1e9 if len(t_j) else 0
     kept = sum((b - a) / 1e9 for a, b in segments)

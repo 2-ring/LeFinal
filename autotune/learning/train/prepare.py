@@ -1,6 +1,6 @@
-"""Merge every synced shard into one training dataset and fix its held-out split.  [runs on Oscar]
+"""Merge active synced shards into one training dataset and fix its held-out split.  [runs on Oscar]
 
-All shards are merged on every fine-tune, so older data is always replayed alongside new data.
+Active shards are merged on every fine-tune, so older data is replayed alongside new data.
 The held-out split is deterministic in merged order (every Nth episode), so a parent and its child
 checkpoint are scored on the same episodes. Normalisation stats are computed from the training
 episodes only and written under the "autotune" norm tag with the keys MolmoAct2 expects
@@ -21,10 +21,20 @@ import pandas as pd
 from lerobot.datasets.aggregate import aggregate_datasets
 
 NORM_TAG = "autotune"
+# The original 119-frame hover used the previous follower calibration. A copy can
+# remain on Oscar after archiving locally because shard sync only pushes additions.
+ARCHIVED_RUN = "20261212-222214-pick-up-the-wooden-block-and-place-it-on"
 
 
 def shard_dirs(root: Path) -> list[Path]:
-    return sorted(p.parent for p in (root / "shards").glob("*/manifest.json"))
+    active = []
+    for path in sorted((root / "shards").glob("*/manifest.json")):
+        manifest = json.loads(path.read_text())
+        if path.parent.name == ARCHIVED_RUN or ARCHIVED_RUN in manifest.get("source_runs", []):
+            print(f"Skipping {path.parent.name} (contains archived hover demonstration)")
+            continue
+        active.append(path.parent)
+    return active
 
 
 def holdout_episodes(n: int, every: int, minimum: int) -> list[int]:
@@ -43,7 +53,7 @@ def stats(x: np.ndarray) -> dict:
 def prepare(root: Path, work: Path, every: int, minimum: int) -> dict:
     shards = shard_dirs(root)
     if not shards:
-        raise SystemExit(f"no shards under {root / 'shards'}")
+        raise SystemExit(f"no active shards under {root / 'shards'}")
     dataset = work / "dataset"
     aggregate_datasets(repo_ids=[f"local/{s.name}" for s in shards], aggr_repo_id="local/autotune_train",
                        roots=shards, aggr_root=dataset)

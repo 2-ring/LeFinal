@@ -1,12 +1,12 @@
 # One sub-goal cycle (autotune.loop.cycle): propose -> snapshot -> VLA attempt -> judge -> reset -> Astra demo.
 
 [attempts]
-vla_max_seconds = 20        # bound on one VLA attempt at a sub-goal
-astra_max_seconds = 180     # bound on one Astra demonstration
+vla_max_seconds = 15        # active control time per sub-goal, excluding connection and judging
+vla_check_seconds = 3       # hold and verify after each interval
+astra_max_seconds = 180     # shared by all corrective sequences for this sub-goal
 reset_max_seconds = 120     # bound on one Astra object-reset task
 proposer_effort = "low"     # reasoning effort for proposing sub-goals and pointing at objects
-max_same_subgoal_failures = 2  # after this many consecutive failures of one sub-goal the proposer must choose a
-                               # different one; proposing it again stops the task loop
+max_same_subgoal_failures = 2  # applies to exhausted cycles, never to individual Astra sequences
 
 [geometry]                  # judging.geometry tolerances (metres)
 above_xy_tolerance_m = 0.03     # "above X": gripper within this of X in the table plane

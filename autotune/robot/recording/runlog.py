@@ -4,6 +4,8 @@ data/autotune/runs/<time>-<task>/
   meta.json            task, controllers, RUA profile, stand calibration
   turns.jsonl          Astra: one line per model turn (reasoning summary, calls, usage)
   turn-NNNN/           Astra: request.json (images as files) and response.json
+  intents.jsonl        Astra demonstration intents and planned steps, written before execution
+  sequence_verdicts.jsonl  training reviews keyed by the Astra tool call ID
   tools.jsonl          every action with its sub-goal and start/end time (Astra tool calls,
                        VLA attempts); data.label segments runs from these lines
   vla.jsonl            VLA: one line per chunk (observation, chunk, what was streamed)
@@ -29,6 +31,7 @@ import numpy as np
 
 from autotune.paths import PROFILE, RUNS, STAND_CALIBRATION, station_trace_dirs
 from autotune.robot.recording.recorder import SessionRecorder
+from autotune.robot.units import GRIPPER_CENTER
 
 
 def _jpeg(data) -> bytes:
@@ -49,6 +52,7 @@ class RunLog:
         self.write("meta.json", {
             "task": task, "controllers": list(controllers), "cameras": self.cameras,
             "started": datetime.now().isoformat(timespec="seconds"), "rua_profile": PROFILE.read_text(),
+            "gripper_encoder_center": GRIPPER_CENTER,
             "calibration": json.loads(STAND_CALIBRATION.read_text()) if STAND_CALIBRATION.exists() else None,
         })
 
@@ -130,6 +134,22 @@ class RunLog:
         self.recorder = SessionRecorder(station, self.dir, self.cameras)
         await self.recorder.start()
 
+    def checkpoint(self) -> None:
+        """Make all samples so far available to the cleaner while recording continues."""
+        if self.recorder is not None:
+            self.recorder.flush()
+        self._copy_traces()
+
+    def _copy_traces(self) -> None:
+        for directory in station_trace_dirs():  # the part of each controller trace written during this run
+            for path in directory.glob("*.jsonl"):
+                dest = self.dir / f"controller-{path.name}"
+                start = self._trace_start.get(path, 0) + (dest.stat().st_size if dest.exists() else 0)
+                if path.stat().st_size > start:
+                    with path.open("rb") as src, dest.open("ab") as dst:
+                        src.seek(start)
+                        shutil.copyfileobj(src, dst)
+
     async def finish(self, station, outcome: dict) -> None:
         if self.recorder is not None:
             outcome["recording"] = await self.recorder.stop()
@@ -138,13 +158,7 @@ class RunLog:
                 (self.dir / f"final-{camera}.jpg").write_bytes(_jpeg(await station.camera_jpeg(camera)))
             except Exception as error:  # a missing frame must not lose the log
                 outcome[f"final_{camera}_error"] = str(error)
-        for directory in station_trace_dirs():  # the part of each controller trace written during this run
-            for path in directory.glob("*.jsonl"):
-                start = self._trace_start.get(path, 0)
-                if path.stat().st_size > start:
-                    with path.open("rb") as src, (self.dir / f"controller-{path.name}").open("wb") as dst:
-                        src.seek(start)
-                        shutil.copyfileobj(src, dst)
+        self._copy_traces()
         outcome["duration_s"] = round(time.time() - self.started, 1)
         self.write("outcome.json", outcome)
         self._tools.close()

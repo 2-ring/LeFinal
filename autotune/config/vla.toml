@@ -6,7 +6,7 @@ endpoint = "tcp/127.0.0.1:17448"        # scripts/oscar/start.sh relay to the Os
 deployment = "lefinal-so101"            # base checkpoint; fine-tuned ones get their own deployment
 semantics = "so101-degrees-gripper-percent-v1"
 encoding = "jpeg"
-connect_timeout_s = 60.0    # connect + admit (a cold server can take 20+ s)
+connect_timeout_s = 90.0    # includes cold imports, relay startup, discovery and admission
 infer_timeout_s = 3.0       # one chunk request (warm ~0.3 s, cold ~1 s)
 
 [execution]
@@ -17,8 +17,9 @@ min_playable_steps = 6      # play the non-stale rest of a chunk if at least thi
 max_stale_replans = 3       # consecutive too-stale chunks before the attempt stops
 
 [safety]
+decode_base_close = true    # only lefinal-so101: recognize sustained full-close requests at its learned floor
 max_start_jump_deg = 45.0   # reject a chunk whose first played step is further than this from the current target
-max_rejected_replans = 3    # consecutive rejected chunks (re-planned each time) before the attempt stops
+max_rejected_replans = 3    # fresh replans after the first rejection, then refuse if still invalid
 max_step_deg = 2.2          # per-step joint change cap: 2.2 deg x 30 Hz = 66 deg/s, under the stream cap (1.2 rad/s = 69 deg/s)
 max_gripper_step_pct = 8.0  # per-step gripper change cap
 stream_max_joint_speed = 1.2  # rad/s, enforced by RUA for the whole stream

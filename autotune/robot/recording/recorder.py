@@ -55,6 +55,11 @@ class SessionRecorder:
         self._tasks = [asyncio.create_task(self._camera_loop(c), name=f"record-{c}") for c in self.cameras]
         self._tasks.append(asyncio.create_task(self._state_loop(), name="record-state"))
 
+    def flush(self) -> None:
+        for f in self._files.values():
+            if not f.closed:
+                f.flush()
+
     async def stop(self) -> dict:
         for task in self._tasks:
             task.cancel()

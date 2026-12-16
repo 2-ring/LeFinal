@@ -255,10 +255,16 @@ settings: `autotune/config/robot.toml`; station profile:
 | --- | --- |
 | Write the servo gains RUA expects (after any LeRobot script) | `.venv/bin/python -m autotune.robot.station.set_gains` |
 | Start / stop / check the station | `bash autotune/deploy/laptop/station.sh start` · `stop` · `status` |
+| Test an empty gripper with the arm supported, disabled and clear | `.venv/bin/python -m autotune.robot.station.check_gripper --empty` |
 | Park safely (rehome, then release torque) | `.venv/bin/python -m autotune.robot.station.park` |
 
 Gotchas we hit:
 
+- **Mac station.** The launcher reads `FOLLOWER_ID`, `FOLLOWER_PORT` and `MACOS_CAMERA_IDS`
+  from the laptop's `config.env`. It passes the saved USB camera IDs directly to RUA because
+  numeric indices can change between launches. If you move a camera to another USB port,
+  run `python scripts/setup_config.py --cameras-only` to update its ID. Station start and
+  status check the stand calibration resolution and the Mac wrist feed (640×480).
 - **Cameras need separate USB connections.** RUA opens the stand camera at 1280×720 MJPG;
   with the YUYV-only wrist camera on the same hub there is not enough bandwidth
   (`No space left on device`). Put the stand camera on a laptop port of its own.
@@ -266,12 +272,19 @@ Gotchas we hit:
   truncates the wrist camera's frames into green stripes.
 - **Wrist camera frame interval.** It reports 0/1, which RUA rejects; the station script sets
   15 fps (`camera_settings.wrist_fps` in `autotune/config/robot.toml`). Re-plugging the camera resets it.
-- **Enable fails with "startup hold goals differ"** when the shoulder rests one step past
-  its calibrated `range_min` (e.g. after folding the arm by hand). Lift the upper arm a
-  few degrees and retry.
+- **Startup hold goals differ.** Compare the measured and requested positions in motor order
+  (pan, lift, elbow, wrist flex, wrist roll, gripper). A mismatch in the sixth entry is the
+  gripper. Leave the arm disabled if a motor reports a fault or out-of-range feedback.
+  Run `.venv/bin/python -m autotune.robot.robot` to check the station without requesting motion.
+  Confirm that the stand feed shows the table at the calibrated resolution and the wrist
+  feed shows the jaws. Device indices can change after reconnecting.
 - **Profile offsets.** Elbow −0.19 rad: the team calibration's midpoint convention makes the
-  folded rest pose a self-collision in RUA's model. Gripper 0.74 rad: puts jaw contact just
-  past "closed", so an empty close reports reached and only an object stops it short.
+  folded rest pose a self-collision in RUA's model. RUA 0.1.11 uses encoder center 2,047.
+  With the gripper offset of 0.734777 rad, a zero-radian command would send 1,568 ticks.
+  `closed_position_radians` adds two ticks, giving a full-close target of 1,570,
+  one tick above the servo minimum. The commandable span is about 0.0675–65.9142%
+  of the measured 1,569–3,051 travel. Earlier exports used 156–3,044 or 1,572–3,013 and
+  need their gripper state and action percentages converted before mixing with new data.
   `force_fraction` 0.3: RUA's default 0.1 suits a soft gripper; the rigid one drops blocks.
 - **One owner of the serial port.** Stop the station before running LeRobot scripts
   (teleoperation, `rollout_molmo.py`, `set_gains`), and re-run `set_gains` afterwards.
@@ -310,8 +323,13 @@ bash autotune/deploy/laptop/station.sh start
 .venv/bin/python -m autotune.deploy.laptop.run_robot --controller vla --dry-run "grasp the purple block" # streams nothing
 ```
 
-One full sub-goal cycle (propose → snapshot → VLA attempt → geometric + VLM judge → reset on failure
-→ Astra demo of the same sub-goal → labelled run and an exported shard with `manifest.json`):
+The [hybrid loop](autotune/loop/README.md) checks Molmo every 3 seconds of active control
+for up to 15 seconds per subgoal. Astra then has one continuous session of up to 180 seconds.
+It declares its intent before each sequence and uses fresh observations to make corrections.
+A separate verifier reviews each sequence in the background for training. The loop waits for
+a final subgoal check before advancing. After the reviews finish, the exporter saves the last
+consecutive group of verified sequences in `data/autotune/shards/<run>-cycleNNN/`.
+Use `--until-done` to return control to Molmo for the next subgoal.
 
 ```bash
 .venv/bin/python -m autotune.deploy.laptop.run_cycle "Put the red tape in the clear bin." --dry-run   # no motion

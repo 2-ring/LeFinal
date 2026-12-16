@@ -106,6 +106,8 @@ async def execute(session, plan_: ResetPlan, snapshot, reset_controller, cfg: Lo
         goal = reset_task(move["object"], (move["to"][0], move["to"][1]))
         result = await attempt(session, reset_controller, goal, cfg.reset_max_seconds, tags={"phase": "reset_task"})
         record["tasks"].append({"goal": goal, "stopped_by": result.stopped_by, "success": result.success})
+        if result.stopped_by == "fault":
+            return {**record, "restored": False, "problems": [result.report]}
     if plan_.needs_human:
         obs = await robot.observe()
         request_help(plan_, obs.images["stand"], robot.camera_model, session.log, ask_input)

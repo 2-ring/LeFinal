@@ -30,9 +30,9 @@ Robot-reported result of the step: {robot_result}
 {evidence}Images, in order: {image_list}.
 The wrist camera looks along the gripper; the stand camera sees the whole table.
 {question}
-Answer in JSON with keys:
-  "success": true or false,
-  "evidence": one sentence on what in the images (and measurements) decided it,
+{intent_question}Answer in JSON with keys:
+  "success": true or false for the entire sub-goal,
+{intent_fields}  "evidence": one sentence on what in the images (and measurements) decided it,
   "scene_effect": one sentence on what changed in the scene other than the arm (e.g. "block nudged ~2 cm left", "none").
 """
 
@@ -69,12 +69,38 @@ class Verdict:
     geometry: dict | None = None     # the geometric measurements shown to the VLM, if any
     vlm: dict | None = None          # an earlier VLM verdict this one replaces, if any
     usage: dict | None = None        # the judge call's token usage, for cost accounting
+    sequence_success: bool | None = None  # the declared intent of this chunk only
+    sequence_evidence: str = ""
+    intent_checks: list[dict] | None = None
+    stop_review: dict | None = None
+    object_progress: dict | None = None
+    approach_review: dict | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
-def parse_verdict(text: str) -> Verdict:
+def _check_intent(verdict: Verdict, checks) -> None:
+    """A positive summary cannot override a failed, missing or uncertain requirement."""
+    if not isinstance(checks, list) or not checks or any(
+        not isinstance(c, dict) or "met" not in c
+        or (c["met"] is not None and not isinstance(c["met"], bool))
+        or any(not isinstance(c.get(k), str) or not c[k].strip() for k in ("requirement", "evidence"))
+        for c in checks
+    ):
+        verdict.sequence_success = None
+        verdict.sequence_evidence = "Missing or malformed intent checks."
+        return
+    verdict.intent_checks = checks
+    failed = next((c for c in checks if c["met"] is False), None)
+    unknown = next((c for c in checks if c["met"] is None), None)
+    if failed or unknown:
+        check = failed or unknown
+        verdict.sequence_success = check["met"]
+        verdict.sequence_evidence = f"{check['requirement']} — {check['evidence']}"
+
+
+def parse_verdict(text: str, *, require_intent: bool = False) -> Verdict:
     """The judge's JSON -> Verdict. Only a real JSON boolean counts as success/failure."""
     try:
         data = json.loads(text)
@@ -83,9 +109,21 @@ def parse_verdict(text: str) -> Verdict:
     if not isinstance(data, dict):
         return Verdict(None, error=f"verdict is not an object: {str(text)[:200]}")
     success = data.get("success")
-    return Verdict(success if isinstance(success, bool) else None, str(data.get("evidence", "")),
-                   str(data.get("scene_effect", "")),
-                   None if isinstance(success, bool) else f"success is not a boolean: {success!r}")
+    sequence = data.get("sequence_success")
+    verdict = Verdict(success if isinstance(success, bool) else None, str(data.get("evidence", "")),
+                      str(data.get("scene_effect", "")),
+                      None if isinstance(success, bool) else f"success is not a boolean: {success!r}",
+                      sequence_success=sequence if isinstance(sequence, bool) else None,
+                      sequence_evidence=str(data.get("sequence_evidence", "")))
+    if require_intent or "intent_checks" in data:
+        _check_intent(verdict, data.get("intent_checks"))
+    if isinstance(data.get("stop_review"), dict):
+        verdict.stop_review = data["stop_review"]
+    if isinstance(data.get("object_progress"), dict):
+        verdict.object_progress = data["object_progress"]
+    if isinstance(data.get("approach_review"), dict):
+        verdict.approach_review = data["approach_review"]
+    return verdict
 
 
 @cache
@@ -105,7 +143,8 @@ PhysicalCheck = Callable[[dict, dict, str], "str | None"]
 
 def verify(subgoal: str, before: dict[str, np.ndarray | bytes], after: dict[str, np.ndarray | bytes], *,
            robot_result: str = "no detail", task: str | None = None, checks: Sequence[PhysicalCheck] = (),
-           evidence: Sequence[str] = (), moment: str = "after", model: str = MODEL) -> Verdict:
+           evidence: Sequence[str] = (), moment: str = "after", model: str = MODEL,
+           intent: str | None = None) -> Verdict:
     """The VLM decides. `evidence` (e.g. judging.geometry measurements) and `checks` findings are shown
     to it as measurements; moment="now" asks about a live (NOW) view instead of the end of the step."""
     cameras = [c for c in before if c in after]
@@ -115,7 +154,56 @@ def verify(subgoal: str, before: dict[str, np.ndarray | bytes], after: dict[str,
     label = "AFTER" if moment == "after" else "NOW"
     evidence_text = ("Measurements (geometry from the calibrated stand camera and the arm's own pose; "
                      "approximate, may be off by a few cm):\n" + "".join(f"  - {f}\n" for f in findings)) if findings else ""
+    intent_question = intent_fields = ""
+    if intent:
+        intent_question = (
+            f"Pre-motion intent for this sequence: {json.dumps(intent)}.\n"
+            "Judge the entire physical intent separately from the sub-goal. Treat the intent as fixed. "
+            "Omit mental checks such as 'check alignment' or 'inspect the result'. Still judge any "
+            "requested physical action or condition, including actually aligning the jaws. "
+            "List every required action, end condition, spatial relation and constraint, including negatives, "
+            "in order. Do not drop or weaken any requirement. A purpose is not an extra requirement. "
+            "Check each against the views and robot report. Use the report for intermediate motion and "
+            "both final views for the resulting pose, contact and object state. A command completing "
+            "does not establish its physical effect. Moving closer is not alignment. A narrower gap is "
+            "not centering. When intent and sub-goal require the same condition, judge it consistently. "
+            "A fully achieved intermediate intent can pass even if the broader sub-goal is incomplete. "
+            "If any requirement is contradicted, mark the sequence false, even if other parts succeeded. "
+            "If none failed but any is unverified, use null. Only mark true if every requirement is "
+            "supported. Never award partial credit.\n")
+        intent_fields = ('  "intent_checks": a nonempty array of objects, one per requirement, each with '
+                         '"requirement" (short phrase), "kind" ("positioning" only for approach alignment '
+                         'that can be refined before contact, "physical" for everything else including '
+                         'contact, clearance, object position, grip, release and constraints), '
+                         '"met" (true, false or null), and "evidence" '
+                         '(brief, specific observation),\n'
+                         '  "sequence_success": true, false or null for the entire declared intent,\n'
+                         '  "sequence_evidence": one sentence explaining the sequence verdict,\n'
+                         '  "object_progress": null unless this sequence visibly advanced the target '
+                         'object toward the sub-goal and that change persists in the AFTER views. '
+                         'Otherwise give {"kind": "grasped", "evidence": "specific before/after observation"}. '
+                         'Use "grasped" for a new secure grasp, "lifted" for a visible lift while held, '
+                         'or "moved_toward_target" for controlled transport toward or into the requested '
+                         'destination. Hovering, empty-arm motion, incidental nudges, an unchanged grip, '
+                         'lost progress and uncertain evidence all require null.\n'
+                         '  "approach_review": classify the actual motion independently of the '
+                         'intent verdict. Give an object with "kind" ("approach" for positioning '
+                         'or descending toward the target, "retreat" for backing away to retry, '
+                         '"other" for grasp, lift, carry, release or other motions), '
+                         '"harmful_contact" (impact, snagging or damage), "unintended_displacement" '
+                         '(disturbed object, slip or shifted surroundings), each true, false or null '
+                         'when unclear, and "evidence" (specific observations from both views). '
+                         'A missed alignment alone does not establish contact or displacement.\n')
+        if "stopped_short" in robot_result:
+            intent_fields += (
+                '  "stop_review": separately assess the stopped pose from both views. Give an object '
+                'with "object_secure" (same object still firmly held), "harmful_contact" (visible '
+                'impact, snagging or damage), "unintended_displacement" (slip or disturbed scene), '
+                'each true, false or null if unclear. Include "requirement" (copy the exact failed '
+                'check if only the intended release pose was missed, otherwise null), and "evidence" '
+                '(specific observations). A position error alone does not establish contact.\n')
     prompt = PROMPT.format(task_line=f"The overall task: {task}\n" if task else "", subgoal=subgoal,
+                           intent_question=intent_question, intent_fields=intent_fields,
                            criteria=criteria(subgoal), robot_result=robot_result, evidence=evidence_text,
                            image_list=", ".join([f"BEFORE {c}" for c in cameras] + [f"{label} {c}" for c in cameras]),
                            question=QUESTION.get(moment, QUESTION["after"]))
@@ -127,7 +215,7 @@ def verify(subgoal: str, before: dict[str, np.ndarray | bytes], after: dict[str,
         response = _client().responses.create(model=model, reasoning={"effort": "low"}, store=False,
                                                text={"format": {"type": "json_object"}},
                                                input=[{"role": "user", "content": content}])
-        verdict = parse_verdict(response.output_text)
+        verdict = parse_verdict(response.output_text, require_intent=bool(intent))
         usage = getattr(response, "usage", None)
         verdict.usage = usage.model_dump() if hasattr(usage, "model_dump") else None
         return verdict

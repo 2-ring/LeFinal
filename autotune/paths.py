@@ -30,8 +30,10 @@ PROFILE = ROOT / robot_config()["station"]["profile"]
 
 def station_trace_dirs() -> list[Path]:
     """Controller-trace folders of RUA stations this machine may be running (configured one first)."""
-    candidates = [os.environ.get("RUA_WORK_DIR"), ROOT / robot_config()["station"]["work_dir"], "/tmp/rua-station"]
-    return [Path(c) / "traces" / "controller" for c in candidates if c and (Path(c) / "traces" / "controller").exists()]
+    # RUA also writes here when launched directly from the checkout.
+    candidates = [os.environ.get("RUA_WORK_DIR"), ROOT / robot_config()["station"]["work_dir"], "/tmp/rua-station", ROOT]
+    paths = [(Path(c) / "traces" / "controller").resolve() for c in candidates if c]
+    return [p for p in dict.fromkeys(paths) if p.is_dir()]
 
 
 def openai_api_key() -> str | None:

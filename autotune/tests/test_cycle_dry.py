@@ -25,6 +25,9 @@ class FakeRobot:
     def __init__(self, tool):
         self.tool = tool
 
+    async def check(self):
+        return []
+
     async def observe(self):
         image = np.zeros((720, 1280, 3), np.uint8)
         return Observation(time.time_ns(), np.array([0.0, -1.6, 1.6, 0.2, 0.2]), 0.9,
@@ -182,3 +185,78 @@ def test_reach_estimate_matches_the_arm():
     assert max_down_height(0.22) > 0.10                     # comfortable in front of the base
     assert max_down_height(0.32) < 0.10                     # far: only a low straight-down hover
     assert max_down_height(0.45) is None
+
+
+class ScriptedController:
+    def __init__(self, name, stop):
+        self.name, self.stop, self.budgets = name, stop, []
+
+    async def attempt(self, session, goal, max_seconds):
+        assert goal == "grasp the purple block"
+        self.budgets.append(max_seconds)
+        details = {"sequences": 4} if self.name == "astra" else {}
+        return AttemptResult(self.name, goal, time.time_ns(), time.time_ns(), self.name, self.stop, details)
+
+
+def run_checked_cycle(tmp_path, monkeypatch, verdicts, *, stop="finished", vla_stop="time_limit"):
+    from importlib import import_module
+    attempts = import_module("autotune.loop.attempt")
+    monkeypatch.setattr(attempts, "SETTLE_S", 0)
+    answers = iter(verdicts)
+
+    def verify(*args, **kwargs):
+        assert kwargs.get("intent") is None
+        return Verdict(next(answers), "checked")
+
+    vla, astra = ScriptedController("vla", vla_stop), ScriptedController("astra", stop)
+    log = RunLog("test", ["vla", "astra"], ["stand", "wrist"], root=tmp_path)
+    session = Session(FakeRobot((0.30, -0.05, 0.20)), None, log)
+    result = asyncio.run(run_cycle(session, "test", vla=vla, astra=astra, reset_controller=NoMotion(),
+                                   ask=fake_ask, vlm_verify=verify))
+    return result, vla.budgets, astra.budgets
+
+
+def test_early_molmo_success_returns_without_demo(tmp_path, monkeypatch):
+    result, windows, demos = run_checked_cycle(tmp_path, monkeypatch, [False, True])
+    assert windows == [3, 3] and not demos
+    assert result["outcome"] == "vla_succeeded"
+
+
+def test_molmo_refusal_allows_astra_after_failed_verification(tmp_path, monkeypatch):
+    result, windows, demos = run_checked_cycle(tmp_path, monkeypatch, [False, True], vla_stop="refused")
+    assert windows == [3] and demos == [180]
+    assert result["outcome"] == "demo_succeeded"
+
+
+def test_molmo_fault_blocks_astra(tmp_path, monkeypatch):
+    result, windows, demos = run_checked_cycle(tmp_path, monkeypatch, [False], vla_stop="fault")
+    assert windows == [3] and not demos
+    assert result["outcome"] == "controller_fault"
+
+
+def test_trip_during_verification_blocks_fallback(tmp_path, monkeypatch):
+    async def tripped(self):
+        return ["active trip: 6"]
+
+    monkeypatch.setattr(FakeRobot, "check", tripped)
+    result, windows, demos = run_checked_cycle(tmp_path, monkeypatch, [False], vla_stop="refused")
+    assert windows == [3] and not demos
+    assert result["outcome"] == "controller_fault"
+
+
+def test_all_checks_then_one_continuous_demo(tmp_path, monkeypatch):
+    result, windows, demos = run_checked_cycle(tmp_path, monkeypatch, [False] * 5 + [True])
+    assert windows == [3] * 5
+    assert demos == [180]
+    assert result["outcome"] == "demo_succeeded" and result["demo"]["sequences"] == 4
+
+
+def test_final_verdict_overrides_controller_finish(tmp_path, monkeypatch):
+    result, _, demos = run_checked_cycle(tmp_path, monkeypatch, [False] * 6)
+    assert demos == [180]
+    assert result["outcome"] == "demo_failed"
+
+
+def test_fault_never_retries(tmp_path, monkeypatch):
+    result, _, demos = run_checked_cycle(tmp_path, monkeypatch, [False] * 6, stop="fault")
+    assert demos == [180] and result["outcome"] == "controller_fault"

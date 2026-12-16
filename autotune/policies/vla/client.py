@@ -9,6 +9,7 @@ A chunk is (30, 6): 1 s at 30 Hz, LeRobot midpoint degrees + gripper percent.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 import time
 import uuid
@@ -50,11 +51,19 @@ class MolmoClient:
         self.cfg = cfg
         self._mode = ExecutionMode.CHUNK
         remote = RemoteInferenceConfig(endpoint=cfg.endpoint, deployment=cfg.deployment, semantics=cfg.semantics,
-                                       encoding=cfg.encoding, chunk_merge="append")
+                                       encoding=cfg.encoding, chunk_merge="append",
+                                       handshake_timeout_s=cfg.connect_timeout_s,
+                                       action_timeout_s=cfg.infer_timeout_s)
         self.client = RemoteClient.connect(remote)
-        caps = self.client.capabilities
-        self.client.admit(features=caps.features, action_feature=caps.action_feature, semantics=cfg.semantics,
-                          action_interval=caps.action_interval, mode=self._mode)  # one session per deployment
+        try:
+            self.artifact_identity = self.client.artifact_identity
+            caps = self.client.capabilities
+            self.client.admit(features=caps.features, action_feature=caps.action_feature, semantics=cfg.semantics,
+                              action_interval=caps.action_interval, mode=self._mode)
+        except Exception:
+            with contextlib.suppress(Exception):
+                self.client.close()
+            raise
 
     def chunk(self, features: dict[str, np.ndarray], task: str, capture_time: float) -> np.ndarray:
         from lerobot.inference.contracts import ObservationSnapshot

@@ -12,3 +12,8 @@ wrist = "/dev/v4l/by-id/usb-icSpring_icspring_camera-video-index0"
 
 [camera_settings]
 wrist_fps = 15                      # the wrist camera reports interval 0/1 until set
+
+[macos]
+# USB IDs and follower port live in the laptop's config.env.
+wrist_width = 640
+wrist_height = 480

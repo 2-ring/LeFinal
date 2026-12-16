@@ -44,11 +44,12 @@ The **sub-goal** is the basic unit of action, data and measurement.
 task ("put the red tape in the clear bin")
  └─ for each sub-goal Astra proposes ("move above the tape", "grasp the tape", "place it in the bin"):
      1. SNAPSHOT  arm pose + object positions (calibrated stand camera)
-     2. VLA       MolmoAct2 attempts it (bounded time)
-     3. JUDGE     the VLM compares before/after camera views
+     2. VLA       MolmoAct2 acts for up to 15 seconds, in 3-second windows
+     3. JUDGE     Astra checks the camera views after each window
      4. success → next sub-goal
-        failure → Astra DEMONSTRATES the sub-goal, continuing from the current scene
-     5. demos → cleaned, labelled, exported → fine-tune on Oscar → serve the new checkpoint
+        failure → Astra controls the arm for up to 180 seconds in one conversation
+     5. verify the final sub-goal before advancing
+     6. export after background sequence reviews → fine-tune on Oscar → serve the new checkpoint
 ```
 
 **Design choices behind it:**
@@ -83,8 +84,12 @@ get back the robot-frame position. This resolves the depth ambiguity of a single
 - **Clean deterministically:** drop the holds where the arm sits still while Astra thinks,
   resample to 30 Hz, and pair each frame with the *commanded* action. Nothing is smoothed or
   invented.
-- **Segment and label:** Astra states the sub-goal it is working on, so segmentation comes for
-  free. Each segment carries the judge's verdict.
+- **Segment and label.** Astra declares its intent before every sequence. A separate verifier
+  reviews recorded views in the background. The control loop waits for a final subgoal verdict.
+  After a successful demonstration, training keeps the continuous sequence leading
+  to completion. Earlier episodes need evidence of object progress at the cut.
+  The [filter](learning/data/README.md) excludes later cleanup and
+  flags uncertain intents for review.
 - **Export** in the team's MolmoAct2 LeRobot format, so the team's fine-tuning pipeline reads
   it directly.
 

@@ -26,22 +26,37 @@ stop() {
 
 status() {
   for camera in stand wrist; do "$RUA" status --camera "$camera" 2>&1 | grep -E "Camera|Arm" || true; done
+  (cd "$ROOT" && "$PY" -m autotune.robot.robot)
 }
 
 start() {
   [[ -n "$(station_pid)" ]] && { echo "station already running"; status; return; }
   # RUA reads the LeRobot calibration from the HF cache; keep it identical to the team file.
   local id; id="$(sed -n 's/^calibration_ids = { arm = "\(.*\)" }/\1/p' "$PROFILE")"
-  local cache="$HOME/.cache/huggingface/lerobot/calibration/robots/so_follower"
+  # The Mac station can use a dedicated calibration directory. Write to the same
+  # location we pass to RUA, even when a cache override is already set.
+  local home="${HF_LEROBOT_HOME:-${HF_HOME:-$HOME/.cache/huggingface}/lerobot}"
+  export HF_LEROBOT_CALIBRATION="${HF_LEROBOT_CALIBRATION:-$home/calibration}"
+  local cache="$HF_LEROBOT_CALIBRATION/robots/so_follower"
   mkdir -p "$cache" "$WORK"
-  cp "$ROOT/calibration/follower/$id.json" "$cache/$id.json"
-  [[ -e "$WRIST" ]] && python3 -I "$ROOT/autotune/robot/station/camera_interval.py" "$WRIST" "$WRIST_FPS" >/dev/null
+  if [[ "$(uname -s)" == Darwin ]]; then
+    local cameras
+    cameras="$(PYTHONPATH="$ROOT/scripts" "$PY" "$ROOT/autotune/robot/station/macos.py" \
+      "$PROFILE" "$WORK/so101-mac.toml")"
+    read -r STAND WRIST <<< "$cameras"
+    PROFILE="$WORK/so101-mac.toml"
+  elif [[ -e "$WRIST" ]]; then
+    python3 -I "$ROOT/autotune/robot/station/camera_interval.py" "$WRIST" "$WRIST_FPS" >/dev/null
+  fi
+  if ! cmp -s "$ROOT/calibration/follower/$id.json" "$cache/$id.json"; then
+    cp "$ROOT/calibration/follower/$id.json" "$cache/$id.json"
+  fi
   (cd "$WORK" && nohup "$RUA" serve --profile "$PROFILE" --local-only-no-remote-cameras \
      --camera stand="$STAND" --camera wrist="$WRIST" --work-directory "$WORK" > "$WORK/station.log" 2>&1 &)
   for _ in $(seq 60); do curl -s --max-time 1 "$URL/state" | grep -q measured_joints && break; sleep 0.5; done
   sleep 4
-  status
   grep -E "preflight failed|Caused by" -A1 "$WORK/station.log" | grep -v Camera || true
+  status
 }
 
 case "${1:-status}" in

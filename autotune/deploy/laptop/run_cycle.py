@@ -1,12 +1,12 @@
-"""Run one sub-goal cycle on the SO-101: propose -> snapshot -> VLA -> judge -> reset -> Astra demo.
+"""Run Molmo with periodic Astra checks and verified corrective demonstrations on the SO-101.
 
     .venv/bin/python -m autotune.deploy.laptop.run_cycle "Pick up the purple block and put it on the green plate."
+    .venv/bin/python -m autotune.deploy.laptop.run_cycle "..." --until-done
     .venv/bin/python -m autotune.deploy.laptop.run_cycle "..." --subgoal "grasp the purple block"
     .venv/bin/python -m autotune.deploy.laptop.run_cycle "..." --dry-run    # no motion: propose, snapshot, VLA dry run
 
 Records the whole session to data/autotune/runs/<time>-<task>/ (every phase in attempts.jsonl),
-then labels the run and exports a shard data/autotune/shards/<run>/ (Astra demo segments; the VLA
-attempt stays in the run, tagged, and is excluded from the shard; resets are never exported).
+and exports verified corrections in the background to data/autotune/shards/<run>-cycleNNN/.
 Needs: bash autotune/deploy/laptop/station.sh start, the Oscar MolmoAct2 server, OPENAI_API_KEY.
 """
 
@@ -14,6 +14,8 @@ import argparse
 import asyncio
 import sys
 
+from autotune.deploy.laptop.parking import park_after_session
+from autotune.judging.sequences import SequenceReviews
 from autotune.loop.cycle import run_cycle
 from autotune.robot.robot import Robot
 
@@ -23,9 +25,12 @@ async def main(args) -> int:
     from autotune.policies.vlm.controller import AstraController
 
     vla = VLAController(dry_run=args.dry_run)
-    astra = AstraController(label_with_goal=True)  # the demo is labelled with the cycle's sub-goal
+    training_jobs = []
+    export_lock = asyncio.Lock()
     resetter = AstraController(name="reset", label_with_goal=True)
     run_dir, summary = None, None
+    session = None
+    park_failed = False
     async with Robot.connect() as robot:
         problems = await robot.check()
         if problems:
@@ -34,9 +39,12 @@ async def main(args) -> int:
         try:
             async with robot.session(args.task, ["vla", "astra", "reset"], enable=not args.dry_run) as session:
                 run_dir = session.log.dir
+                reviews = SequenceReviews(session.log, args.task)
+                astra = AstraController(demo=True, on_sequence=reviews.submit)
                 # Task loop: one cycle per sub-goal; once a sub-goal succeeds (VLA or Astra) move on to the
                 # next proposal, until Astra says the task is done or the cycle budget runs out.
                 history, cycles = [], []
+                session.outcome["cycles"] = cycles
                 for n in range(1, args.max_cycles + 1):
                     summary = await run_cycle(session, args.task, vla=vla, astra=astra, reset_controller=resetter,
                                               subgoal=args.subgoal if n == 1 else None, history=history,
@@ -44,7 +52,17 @@ async def main(args) -> int:
                     cycles.append(summary)
                     outcome = summary.get("outcome")
                     print(f"[cycle {n}] {summary.get('subgoal', '')} -> {outcome}", flush=True)
-                    if outcome == "task_done" or args.dry_run or not args.until_done:
+                    if session.outcome.get("withdrawal_pending"):
+                        print("Stopping before handoff. Clearance after release is unconfirmed.", flush=True)
+                        training_jobs.extend(reviews.take_pending())
+                        break
+                    if outcome == "demo_succeeded" and not (args.dry_run or args.no_process):
+                        # Snapshot traces before moving on. Only the exporter waits for reviews.
+                        training_jobs.append(asyncio.create_task(
+                            checkpoint_demo(session, summary, reviews.take_pending(), export_lock)))
+                    else:
+                        training_jobs.extend(reviews.take_pending())
+                    if outcome in ("task_done", "controller_fault") or args.dry_run or not args.until_done:
                         break
                     if outcome == "retry_cap":
                         print(f"Stopping: {summary.get('reason')}.", flush=True)
@@ -56,33 +74,60 @@ async def main(args) -> int:
                     history.append({"subgoal": summary.get("subgoal"), "by": by,
                                     "success": outcome in ("vla_succeeded", "demo_succeeded"),
                                     "reach": summary.get("reach_warnings", [])})
-                session.outcome["cycles"] = cycles
         finally:  # report cleanup problems; never replace the original error
             try:
                 vla.close()
             except Exception as error:
                 print(f"closing the VLA client failed: {type(error).__name__}: {error}")
             if not (args.dry_run or args.no_park):
-                try:
-                    await robot.park()
-                except Exception as error:
-                    print(f"park failed: {type(error).__name__}: {error}; check the arm")
+                park_failed = not await park_after_session(robot, session)
+    # Release the lease and park before waiting on any remaining training work.
+    results = await asyncio.gather(*training_jobs, return_exceptions=True)
+    if any("shard" in cycle for cycle in cycles):
+        session.log.write("outcome.json", session.outcome)
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
     print(f"Last cycle outcome: {summary and summary.get('outcome')}  ({run_dir})")
-    if run_dir is None or args.dry_run or args.no_process:
-        return 0
-    from autotune.learning.data.export import export
-    from autotune.learning.data.label import label
-    label(run_dir)
-    if any(c.get("demo") for c in (session_cycles(run_dir) or [])):
-        export([run_dir], run_dir.name, only_success=True, controllers=("astra",))
-    return 0
+    if run_dir is not None and not (args.dry_run or args.no_process):
+        from autotune.learning.data.label import label
+        label(run_dir, judge=False)
+    if park_failed or session.outcome.get("withdrawal_pending"):
+        return 1
+    return 1 if summary and summary.get("outcome") == "controller_fault" else 0
 
 
-def session_cycles(run_dir) -> list[dict]:
-    """Cycle summaries recorded in the run's attempts.jsonl."""
-    import json
-    path = run_dir / "attempts.jsonl"
-    return [json.loads(l) for l in path.open() if '"phase": "cycle"' in l] if path.exists() else []
+def checkpoint_demo(session, summary, jobs=(), lock=None):
+    """Flush while the recorder is active and return an export coroutine for the scheduler."""
+    session.log.checkpoint()
+    return export_when_ready(session.log, summary, jobs, lock or asyncio.Lock())
+
+
+async def export_when_ready(log, summary, jobs, lock):
+    await asyncio.gather(*jobs)
+    # Each exporter writes the same run/clean files. Serialize those writes.
+    async with lock:
+        try:
+            await publish_demo(log, summary)
+        except (Exception, SystemExit) as error:
+            print(f"[training] cycle {summary['cycle']} export deferred: {error}", flush=True)
+            log.append("attempts.jsonl", {"phase": "checkpoint", "cycle": summary["cycle"],
+                                          "shard": None, "error": str(error)})
+            if isinstance(error, SystemExit):
+                raise RuntimeError(str(error)) from error
+            raise
+
+
+async def publish_demo(log, summary: dict) -> None:
+    cycle, started = summary["cycle"], summary["demo"]["started_ns"]
+
+    def save():
+        from autotune.learning.data.export import save_demo
+        return save_demo(log.dir, cycle, started)
+
+    shard = await asyncio.to_thread(save)
+    summary["shard"] = shard.name if shard else None
+    log.append("attempts.jsonl", {"phase": "checkpoint", "cycle": cycle, "shard": summary["shard"]})
 
 
 if __name__ == "__main__":

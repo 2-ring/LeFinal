@@ -16,6 +16,7 @@ import argparse
 import asyncio
 import sys
 
+from autotune.deploy.laptop.parking import park_after_session
 from autotune.loop import attempt
 from autotune.robot.robot import Robot
 
@@ -36,6 +37,8 @@ async def main(args) -> int:
         raise SystemExit("--dry-run is VLA-only (it streams nothing); use --controller vla")
     controllers = [make(n, args.dry_run) for n in names]
     run_dir = None
+    park_failed = False
+    session = None
     async with Robot.connect() as robot:
         problems = await robot.check()
         if problems:
@@ -52,7 +55,7 @@ async def main(args) -> int:
                                      "stopped_by": result.stopped_by})
                     print(f"[{result.controller}] {'verified success' if result.success else 'not verified'} "
                           f"({result.stopped_by}): {result.verdict.evidence or result.report}", flush=True)
-                    if result.success:
+                    if result.success or result.stopped_by == "fault":
                         break
                 session.outcome["attempts"] = attempts
         finally:  # cleanup problems are reported, never allowed to replace the original error
@@ -62,15 +65,21 @@ async def main(args) -> int:
                 except Exception as error:
                     print(f"closing {controller.name} failed: {type(error).__name__}: {error}")
             if not (args.no_park or args.dry_run):
-                try:
-                    await robot.park()
-                except Exception as error:
-                    print(f"park failed: {type(error).__name__}: {error}; check the arm")
+                park_failed = not await park_after_session(robot, session, slow=names == ["astra"])
+                if not park_failed and run_dir is not None and names == ["astra"]:
+                    try:
+                        await asyncio.sleep(.3)
+                        frame = await robot.station.camera_jpeg("stand")
+                        (run_dir / "parked-stand.jpg").write_bytes(frame.jpeg)
+                    except Exception as error:
+                        print(f"Could not save parked image: {error}")
+    if park_failed:
+        return 1
     if run_dir is not None and not args.no_label:
         from autotune.learning.data.label import label
         label(run_dir)
         print(f"Labelled: {run_dir / 'clean' / 'segments.json'}")
-    return 0
+    return 1 if attempts and attempts[-1]["stopped_by"] == "fault" else 0
 
 
 if __name__ == "__main__":

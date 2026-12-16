@@ -1,21 +1,4 @@
-"""One sub-goal cycle: PROPOSE -> SNAPSHOT -> VLA ATTEMPT -> JUDGE -> (RESET -> ASTRA DEMO).
-
-    summary = await run_cycle(session, task, vla=VLAController(), astra=AstraController(),
-                              reset_controller=AstraController(name="reset"))
-
-1. Propose the next vocabulary sub-goal (Astra, low effort), unless one is given.
-2. Snapshot the start: measured arm joints + gripper, and the named objects located in the stand camera.
-3. The VLA attempts it (bounded), tagged with the served checkpoint (config/vla.toml deployment).
-4. Judge: the VLM decides; geometric measurements (judging.geometry) are passed to it as evidence.
-5. On failure, reset to the snapshot: Astra re-places moved objects (controller "reset", never training
-   data), a human is asked once for anything out of reach, the arm returns to the snapshot joints, and
-   the restored scene is checked against the snapshot.
-6. Astra demonstrates the same sub-goal from the restored start (controller "astra"), judged the same way.
-A sub-goal that has failed max_same_subgoal_failures times in a row is steered away from in the
-proposal; if it is proposed (or given) again the cycle stops with outcome "retry_cap" before any motion.
-Every phase is appended to the run's attempts.jsonl with the cycle number. A dry run proposes,
-snapshots and runs the VLA in dry-run mode (no motion), then stops before reset and demo.
-"""
+"""Give Molmo short windows, then Astra one continuous demonstration with a final subgoal check."""
 
 from __future__ import annotations
 
@@ -34,8 +17,9 @@ from autotune.loop.vocabulary import SubGoal, parse
 
 def last_commanded_gripper(run_dir, since_ns: int) -> float | None:
     """The latest gripper command (RUA gripper command or VLA stream goal) since `since_ns`, as an opening."""
-    from autotune.robot.units import GRIPPER_OPEN_RAD
+    from autotune.robot.units import GripperTravel
 
+    travel = GripperTravel.for_run(run_dir)
     latest = (since_ns - 1, None)
     for name, time_key, value in (("commands.jsonl", "accepted_unix_nano", None), ("stream_goals.jsonl", "t_ns", "gripper_opening")):
         path = run_dir / name
@@ -51,7 +35,7 @@ def last_commanded_gripper(run_dir, since_ns: int) -> float | None:
                 command = record.get("command") or {}
                 if command.get("kind") != "gripper" or command.get("target_angle_radians") is None:
                     continue
-                opening = command["target_angle_radians"] / GRIPPER_OPEN_RAD
+                opening = travel.opening(command["target_angle_radians"])
             else:
                 opening = record.get(value)
             if opening is not None and t >= latest[0]:
@@ -82,6 +66,8 @@ async def run_cycle(session, task: str, *, vla, astra, reset_controller, subgoal
                     history: list[dict] | None = None, cycle: int = 1, dry_run: bool = False, cfg=None,
                     ask=None, vlm_verify=None, ask_input=input) -> dict:
     cfg = cfg or loop_config.load()
+    if min(cfg.vla_check_seconds, cfg.vla_max_seconds, cfg.astra_max_seconds) <= 0:
+        raise ValueError("control budgets and check interval must be positive")
     robot, log = session.robot, session.log
     tag = {"cycle": cycle}
     summary = {"phase": "cycle", **tag, "task": task, "dry_run": dry_run, "started_ns": time.time_ns()}
@@ -125,12 +111,23 @@ async def run_cycle(session, task: str, *, vla, astra, reset_controller, subgoal
     # 3-4. VLA ATTEMPT + JUDGE
     judge = make_judge(goal, start, session, cfg, task, ask, vlm_verify)
     checkpoint = getattr(getattr(vla, "cfg", None), "deployment", None)
-    vla_result = await attempt(session, vla, goal.text, cfg.vla_max_seconds, task, judge=judge,
-                               tags={"phase": "vla_attempt", **tag, "checkpoint": checkpoint})
+    # Close the stream and hold while judging. A positive verdict then describes the
+    # actual handoff pose. Never resume a stale action chunk after a check.
+    remaining, checks = cfg.vla_max_seconds, 0
+    while remaining > 0:
+        window = min(cfg.vla_check_seconds, remaining)
+        checks += 1
+        remaining -= window
+        vla_result = await attempt(session, vla, goal.text, window, task, judge=judge,
+                                   tags={"phase": "vla_attempt", **tag, "checkpoint": checkpoint,
+                                         "check": checks, "window_s": window})
+        print(f"[cycle {cycle}] Molmo check {checks}: {vla_result.verdict.evidence}", flush=True)
+        if dry_run or vla_result.success or vla_result.stopped_by != "time_limit":
+            break
     summary["vla"] = {"success": vla_result.success, "stopped_by": vla_result.stopped_by,
-                      "source": vla_result.verdict.source, "checkpoint": checkpoint}
-    print(f"[cycle {cycle}] VLA {'succeeded' if vla_result.success else 'did not succeed'} "
-          f"({vla_result.verdict.source}: {vla_result.verdict.evidence})", flush=True)
+                      "source": vla_result.verdict.source, "checkpoint": checkpoint, "checks": checks}
+    if vla_result.stopped_by == "fault":
+        return _finish(log, {**summary, "outcome": "controller_fault"})
     if vla_result.success:
         return _finish(log, {**summary, "outcome": "vla_succeeded"})
     if dry_run:
@@ -173,9 +170,12 @@ async def run_cycle(session, task: str, *, vla, astra, reset_controller, subgoal
 async def _demo(session, astra, goal, cfg, task, judge, tag, summary, log) -> dict:
     demo = await attempt(session, astra, goal.text, cfg.astra_max_seconds, task, judge=judge,
                          tags={"phase": "demo", **tag})
-    summary["demo"] = {"success": demo.success, "stopped_by": demo.stopped_by, "source": demo.verdict.source}
-    print(f"[cycle {tag['cycle']}] Astra demo {'succeeded' if demo.success else 'did not succeed'} "
-          f"({demo.verdict.source}: {demo.verdict.evidence})", flush=True)
+    summary["demo"] = {"success": demo.success, "stopped_by": demo.stopped_by,
+                       "source": demo.verdict.source, "started_ns": demo.started_ns,
+                       "sequences": demo.details.get("sequences", 0)}
+    print(f"[cycle {tag['cycle']}] Astra subgoal: {demo.verdict.success} {demo.verdict.evidence}", flush=True)
+    if demo.stopped_by in ("fault", "error"):
+        return _finish(log, {**summary, "outcome": "controller_fault"})
     return _finish(log, {**summary, "outcome": "demo_succeeded" if demo.success else "demo_failed"})
 
 

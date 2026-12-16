@@ -1,7 +1,7 @@
 """MolmoAct2 drives the arm through RUA's joint stream.
 
 Each step: observe (stand + wrist + joints, as in training) -> request an action chunk from the
-remote MolmoAct2 server -> drop the steps that went stale during the request -> safety checks ->
+remote MolmoAct2 server -> decode base close and check all positions -> select non-stale steps -> rate checks ->
 convert LeRobot degrees/percent to RUA radians/opening -> stream the steps at 30 Hz. RUA still
 enforces joint limits, tracking and trips on every goal; a background feeder resends the
 current goal while the next chunk is being computed, so the stream does not lapse (stream.py).
@@ -27,10 +27,10 @@ import numpy as np
 
 from autotune.policies.controller import AttemptResult
 from autotune.policies.vla.client import MolmoClient, in_daemon_thread
-from autotune.policies.vla.safety import playable, safe_steps
+from autotune.policies.vla.safety import decode_base_close, playable, safe_steps
 from autotune.policies.vla.stream import JointStream, StreamRefused
 from autotune.paths import CONFIG_DIR
-from autotune.robot.robot import Observation, Session
+from autotune.robot.robot import Observation, RobotNotReady, Session
 
 CONFIG = CONFIG_DIR / "vla.toml"
 SIZE = 224
@@ -54,6 +54,7 @@ class VLAConfig:
     max_step_deg: float
     max_gripper_step_pct: float
     stream_max_joint_speed: float
+    decode_base_close: bool = False
 
     @classmethod
     def load(cls, path: Path = CONFIG) -> "VLAConfig":
@@ -108,30 +109,54 @@ class VLAController:
         started_ns = time.time_ns()
         budget = cfg.default_max_seconds if max_seconds is None else max_seconds
         period = 1 / cfg.hz
-        stream = JointStream(session.lease, session.arm, cfg.stream_max_joint_speed, period,
-                             on_send=lambda t, joints, opening: log.append(
-                                 "stream_goals.jsonl", {"t_ns": t, "joints": joints, "gripper_opening": opening}))
+
+        def new_stream() -> JointStream:
+            return JointStream(session.lease, session.arm, cfg.stream_max_joint_speed, period,
+                               on_send=lambda t, joints, opening: log.append(
+                                   "stream_goals.jsonl", {"t_ns": t, "joints": joints, "gripper_opening": opening}))
+
+        stream = new_stream()
         stopped_by, report, chunks, streamed, stale_replans, rejected_run = "time_limit", "", 0, 0, 0, 0
+        phase = "connect"
+        connect_start = time.monotonic()
+        connect_s = None
+        artifact = None
         try:
-            await self.connect()  # a cold first connect takes ~12 s; it doesn't count against the budget
+            await self.connect()  # connection time does not count against the motion budget
+            artifact = getattr(self._molmo, "artifact_identity", None)
+            connect_s = round(time.monotonic() - connect_start, 3)
             deadline = time.monotonic() + budget
             target = None  # current commanded pose in LeRobot units
             while time.monotonic() < deadline:
+                phase = "observe"
                 obs = await robot.observe()  # raises if the wrist (or stand) camera is unavailable
+                if time.monotonic() >= deadline:
+                    break
                 measured = obs.lerobot_state(robot.units)
                 current = measured if target is None else target
                 # LeRobot expects the capture time on the client's monotonic clock
                 captured_unix = obs.image_t_ns.get("stand", obs.t_ns) / 1e9
                 captured_mono = time.monotonic() - (time.time() - captured_unix)
+                phase = "infer"
                 actions = await in_daemon_thread(self._molmo.chunk, policy_features(obs, measured), goal, captured_mono,
                                                  timeout=cfg.infer_timeout_s)
+                if time.monotonic() >= deadline:
+                    break  # never play a late response
                 stale = round((time.monotonic() - captured_mono) * cfg.hz)  # steps already in the past
                 latency = time.monotonic() - captured_mono
                 chunks += 1
-                window = playable(len(actions), stale, cfg.steps_per_chunk, cfg.min_playable_steps)
-                if window is None:  # fewer than min_playable_steps non-stale steps left
-                    log.append("vla.jsonl", {"chunk": chunks, "latency_s": round(latency, 3), "stale_steps": stale,
-                                             "rejected": f"too stale ({len(actions) - stale} steps left, "
+                actions = np.asarray(actions, dtype=float)
+                window = playable(len(actions) if actions.ndim else 0, stale, cfg.steps_per_chunk, cfg.min_playable_steps)
+                decoded = decode_base_close(actions, cfg, robot.units, artifact)
+                entry = {"chunk": chunks, "latency_s": round(latency, 3), "stale_steps": stale}
+                if decoded is not actions:
+                    entry.update(raw_gripper_pct=actions[:, 5].tolist(), close_floor_pct=float(decoded[:, 5].min()),
+                                 close_steps_adjusted=int(np.count_nonzero(decoded[:, 5] != actions[:, 5])))
+                steps, jump, problem = safe_steps(decoded, current, cfg, measured, units=robot.units,
+                                                  window=window)
+                if window is None and not problem:  # valid but too few non-stale steps left
+                    log.append("vla.jsonl", {**entry,
+                                             "rejected": f"too stale ({max(0, len(actions) - stale)} steps left, "
                                                          f"need {cfg.min_playable_steps}); re-planning"})
                     stale_replans += 1
                     if stale_replans > cfg.max_stale_replans:
@@ -139,14 +164,30 @@ class VLAController:
                         break
                     continue
                 stale_replans = 0
-                steps, jump, problem = safe_steps(actions[window], current, cfg, measured)
-                log.append("vla.jsonl", {"chunk": chunks, "latency_s": round(latency, 3), "stale_steps": stale,
+                first = (actions[window.start] if window is not None and actions.shape[1:] == (6,) else None)
+                log.append("vla.jsonl", {**entry,
                                          "state": measured.round(2).tolist(),
-                                         "first_action": np.asarray(actions[window.start]).round(2).tolist(),
-                                         "start_jump_deg": round(jump, 1), "rejected": problem,
+                                         "first_action": first.tolist() if first is not None and np.isfinite(first).all() else None,
+                                         "start_jump_deg": round(jump, 1) if math.isfinite(jump) else None, "rejected": problem,
+                                         "rejected_actions": actions.tolist() if problem and np.isfinite(actions).all() else None,
                                          "played": None if steps is None else steps.round(2).tolist()})
+                phase = "stream"
                 if steps is None:  # re-plan from a fresh observation; give up only after several in a row
                     rejected_run += 1
+                    print(f"[vla] rejected chunk {chunks}: {problem}", flush=True)
+                    # End the keep-alive as well. A replacement stream starts from
+                    # fresh feedback, never from a previously commanded target.
+                    if stream.is_open:
+                        error = await stream.close()
+                        stream = new_stream()
+                        if error:
+                            raise StreamRefused(error)
+                    target = None
+                    try:
+                        problems = await robot.check()
+                    except Exception as error:
+                        raise RobotNotReady(f"station check failed after rejection: {error}") from error
+                    robot.require_ready(problems)
                     if rejected_run > cfg.max_rejected_replans:
                         stopped_by, report = "refused", f"{rejected_run} consecutive chunks rejected; last: {problem}"
                         break
@@ -154,33 +195,41 @@ class VLAController:
                 rejected_run = 0
                 joints, openings = robot.units.from_lerobot(steps)
                 if self.dry_run:
-                    await asyncio.sleep(len(steps) * period)
+                    await asyncio.sleep(min(len(steps) * period, max(0, deadline - time.monotonic())))
                     target = steps[-1]
                     continue
                 for j, g in zip(joints, openings):
                     tick = time.monotonic()
+                    if tick >= deadline:
+                        break
                     await stream.send(j, g)
                     streamed += 1
-                    await asyncio.sleep(max(0.0, period - (time.monotonic() - tick)))
+                    await asyncio.sleep(max(0.0, min(tick + period, deadline) - time.monotonic()))
                 target = steps[-1]
             stream.check()
             report = report or f"{chunks} chunks, {streamed} streamed steps" + (" (dry run)" if self.dry_run else "")
+        except RobotNotReady as error:
+            stopped_by, report = "fault", f"station not ready: {error}"
         except StreamRefused as error:
             stopped_by, report = "fault", f"stream refused: {error}"
-        except (TimeoutError, asyncio.TimeoutError):
-            stopped_by, report = "error", "MolmoAct2 server did not answer in time (relay or Oscar job down?)"
+        except (TimeoutError, asyncio.TimeoutError) as error:
+            budget_s = {"connect": cfg.connect_timeout_s, "infer": cfg.infer_timeout_s}.get(phase)
+            limit = f" (budget {budget_s:g}s)" if budget_s is not None else ""
+            stopped_by, report = "error", f"VLA {phase} timed out{limit}: {error or cfg.endpoint}"
         except Exception as error:
             stopped_by, report = "error", f"{type(error).__name__}: {error}"
         finally:
             problem = await stream.close()  # ends the stream; the arm holds where it is
             if problem:
+                stopped_by = "fault"
                 report = f"{report}; {problem}"
         finished_ns = time.time_ns()
+        details = {"deployment": cfg.deployment, "endpoint": cfg.endpoint, "chunks": chunks,
+                   "streamed_steps": streamed, "dry_run": self.dry_run, "artifact_identity": artifact,
+                   "connect_s": connect_s if connect_s is not None else round(time.monotonic() - connect_start, 3),
+                   "error_phase": phase if stopped_by == "error" else None}
         log.action(name="vla_stream", subgoal=goal, started_ns=started_ns, finished_ns=finished_ns, text=report,
                    is_error=stopped_by in ("fault", "error"), controller=self.name,
-                   data={"deployment": cfg.deployment, "chunks": chunks, "streamed_steps": streamed,
-                         "dry_run": self.dry_run, "stopped_by": stopped_by})
+                   data={**details, "stopped_by": stopped_by})
         print(f"[vla] {report}", flush=True)
-        return AttemptResult(self.name, goal, started_ns, finished_ns, report, stopped_by,
-                             {"deployment": cfg.deployment, "chunks": chunks, "streamed_steps": streamed,
-                              "dry_run": self.dry_run})
+        return AttemptResult(self.name, goal, started_ns, finished_ns, report, stopped_by, details)
