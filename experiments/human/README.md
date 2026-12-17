@@ -41,10 +41,6 @@ gripper uses percent. The FT-1 split holds out four episodes. Diverse exports
 reserve the last ceil(20%) per instruction after seeded ordering. Normalization
 uses training episodes only.
 
-The validator checks the demonstration counts in Section 3.1 and rejects
-mismatched inputs. The exact FT-2 and FT-3 episode selections, splits and
-evaluation checkpoints remain unverified. An exact rerun requires those records.
-
 ## Train and serve
 
 Use Brown Oscar with the base environment prepared as in the
