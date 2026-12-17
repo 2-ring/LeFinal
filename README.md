@@ -21,12 +21,9 @@ python -m pytest -q -rs autotune/tests tests
 
 Offline tests run without a robot, GPU or API key. Tests that require the station SDK are skipped when it’s unavailable.
 
-## Recreate the paper’s tables and Figure 1
+## Running the experiments
 
-Run this command from the repository root to generate the tables and chart from the percentages reported in the paper.
+- **Training** — Follow the README in `experiments/human/` for human demonstrations or `experiments/calibrated/` for Astra recovery demonstrations.
+- **Evaluation** — Choose a method in `experiments/benchmark/README.md` and use its runner and task settings. For robot setup, see `docs/hardware.md`.
 
-```bash
-python3.12 experiments/benchmark/summarize.py --figure figure1.svg
-```
-
-Datasets, recordings, model weights and credentials are excluded. Live robot experiments require calibrated hardware and a compatible RUA station.
+Training requires a GPU. Live runs require calibrated hardware. The Astra harness also requires API access and a compatible RUA station. Datasets, recordings, model weights and credentials are excluded.
