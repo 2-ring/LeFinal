@@ -1,238 +1,112 @@
-# LeFinal: SO-101 Teleoperation
+# Professor Astra
+### VLM-guided policy adaptation for robot manipulation
 
-Setup and teleoperation for our SO-101 leader/follower arms, with wrist and
-stand cameras. Run project commands from this repository's root folder.
+**Brown University · CSCI 2470 · Fall 2026**
 
-## 1. Install
+Rohit Chawla, Zyad Shahrli, Ilan Eliashberg and Lucas Kover Wolf
 
-Create and activate the Conda environment:
+[GitHub](https://github.com/2-ring/LeFinal/tree/main) · [Benchmark](experiments/benchmark/README.md) · [Human demonstrations](experiments/human/README.md) · [Astra recovery training](experiments/calibrated/README.md)
 
-```bash
-conda env create -f environment.yml
-conda activate so101
-```
+Can a vision-language model teach a robot policy to recover from mistakes?
+Astra proposes a subgoal for the SO-101 arm. MolmoAct2 tries it first.
+If the attempt fails, Astra can demonstrate the subgoal from the current scene.
+We use these corrections to fine-tune the action expert while keeping the
+vision-language backbone frozen.
 
-Extract the team's Hiwonder `lerobot.zip` into a separate folder. Inside that
-folder (containing LeRobot's `pyproject.toml`), run:
+## Recalculate the paper tables and Figure 1
 
-```bash
-python -m pip install -e ".[feetech]"
-```
-
-Keep that source folder in place, then return to this repository. Keep the
-`so101` environment active when using the scripts.
-
-## 2. Set Up the Hardware
-
-Connect both arms' USB cables and power supplies, and connect the cameras.
+From the repository root, run the following with Python 3.12.
+This step uses only the standard library.
 
 ```bash
-python scripts/setup_config.py
+python3.12 experiments/benchmark/summarize.py --figure figure1.svg
 ```
 
-Follow the prompts to name the arms and identify their ports. Unplug only the
-arm requested, then reconnect it to the same USB socket.
+The script prints Tables 1–3 and the two additional controls, and writes
+a vector chart for Figure 1. It calculates seen, unseen and overall rates
+from the paper's published task percentages. To evaluate independent trials,
+use `--trials path/to/trials.csv` with the [scoring protocol](experiments/benchmark/README.md).
+The paper's timing comparison is qualitative.
 
-For cameras, run the printed `open` command to inspect the preview images.
-Assign the follower-mounted camera to `wrist` and the external task camera to
-`stand`. Answer `n` to the camera question to run without cameras.
-On macOS, setup saves each selected camera's device ID. Teleoperation uses
-that ID to find the camera even if its OpenCV index changes. If you move a
-camera to a different USB port, rerun `python scripts/setup_config.py --cameras-only`.
+## Experiment map
 
-Setup saves `config.env` and starts guided calibration for any arm missing its
-calibration file. Follow the prompts to position and manually move each arm.
-Existing calibration files are reused. During calibration, Rerun shows the configured
-wrist and stand cameras.
+| Paper | Method | Overall success | Implementation |
+| --- | --- | ---: | --- |
+| §3.1, Table 1 | Base MolmoAct2 | 0% | [LeRobot rollout](scripts/rollout_molmo.py) with base [model configuration](scripts/oscar/so101.yaml) |
+| §3.1, Table 1 | FT-1 · fixed task | 13.3% | [Fixed-task preparation](scripts/prepare_molmo_demos.py) and [expert training](scripts/oscar/train_setup2.sh) |
+| §3.1, Table 1 | FT-2 · varied tasks | 6.7% | [Diverse preparation](scripts/prepare_diverse_molmo.py), 20 reported demonstrations |
+| §3.1, Table 1 | FT-3 · diverse tasks | 23.3% | [Diverse preparation](scripts/prepare_diverse_molmo.py), 48 reported demonstrations |
+| §§3.2, 4.2 | Direct Astra joint commands | 0% | [Joint controller](scripts/astra_control.py) via `--astra-only` |
+| §4.3 | Base MolmoAct2 with corrective prompts | 0% | [Astra coach](scripts/astra_coach.py) via `--coach without-demo` |
+| §4.2, Table 3 | Astra harness | 50% | [Astra controller](autotune/policies/vlm/controller.py) and [grounding tools](autotune/policies/vlm/tools/) |
+| §3.3, Table 3 | Harness + human FT | 43.3% | [Hybrid loop](autotune/loop/cycle.py) with a human-trained policy |
+| §3.4, Table 3 | Harness + Astra FT | 56.7% | [Hybrid loop](autotune/loop/cycle.py) with the [recovery-trained expert](experiments/calibrated/train-astra.sbatch) |
 
-## 3. Teleoperate
-
-```bash
-bash scripts/teleoperate.sh
-```
-
-Move the leader to control the follower. Camera feeds appear in Rerun when
-configured. Press **Ctrl+C** to stop.
-
-## Record diverse teleoperation demos
-
-With the `so101` environment active, position the arms and objects for the demo, then run:
-
-```bash
-python scripts/record_demos.py
-```
-
-Recording starts when the arms and cameras connect. Press **Right Arrow** to
-finish and save the demo, or **Left Arrow** to discard the current attempt and
-retry. Between demos, move the leader to reset the scene. Press **Right Arrow**
-when ready to record again. Press **Esc** during reset to end the session, or
-during recording to save the current demo and end the session.
-
-Each demo has a 60-second limit by default. To stop after five saved demos of up
-to two minutes each, run `python scripts/record_demos.py --episodes 5 --seconds 120`.
-Assign task labels after recording with the labeling script below.
-
-Each saved episode goes into `diverse_demos/compact/` under the selected data
-directory. During recording, both camera views are resized to 224×224 with
-area interpolation. At save time, the recorder aligns the stand view, independently
-timed wrist view, measured joints, and sent commands to Molmo's 30 Hz clock.
-Each episode contains a lossless side-by-side video for labeling and training
-and a joint array in midpoint degrees (gripper in percent). Existing full-resolution
-episodes can still be labeled and exported alongside the compact episodes.
-
-## Label recorded demos
-
-```bash
-/opt/anaconda3/envs/so101/bin/python scripts/label_demos.py
-```
-
-Watch each episode with the stand view on the left and wrist view on the right.
-After the player closes, type the task instruction in the terminal and press Enter.
-At the label prompt, use `/replay`, `/skip`, or `/quit`. Each submitted label is
-saved immediately in `data/demo_labels/diverse_demos.json`, keyed by episode
-index. Running the script again resumes with the first unlabeled episode.
-
-For numbered choices from each episode's first frame, run:
-
-```bash
-python scripts/label_demos.py --data-dir ../LeFinal_Dataset_2 --first-frame
-```
-
-The window shows both views and preselects a saved or suggested label when available.
-Press Enter to confirm and advance. Press 1–4 or click a label to change the
-selection, then confirm with Enter. Left Arrow goes back, S skips, and Q quits.
-Each confirmation saves immediately, and restarting resumes with unconfirmed episodes.
-Suggestions are read from `demo_labels/diverse_demos.suggestions.json`.
-
-### Record a separate dataset
-
-From the project root, use the same parent directory for recording, labeling,
-and preparing the training data. For example:
-
-```bash
-DATA_DIR="../LeFinal_Dataset_2"
-python scripts/record_demos.py --data-dir "$DATA_DIR" --episodes 5 --seconds 120
-python scripts/label_demos.py --data-dir "$DATA_DIR"
-.venv/bin/python scripts/prepare_diverse_molmo.py --data-dir "$DATA_DIR"
-```
-
-Set the episode count for each session, or omit `--episodes` to record until
-Esc. Later recording sessions append to that directory's `diverse_demos/`.
-Finish recording and labeling before exporting. The export reserves 20% of
-each task's demos (rounded up) for validation.
-
-To train on Oscar, copy the exported `molmo_diverse_demos/` directory and
-the updated `train_setup2.sh` to your Oscar training workspace. From the
-workspace containing `train-env/`, submit the same training configuration:
-
-```bash
-DATASET_ROOT="$PWD/molmo_diverse_demos" NORM_TAG=molmo_diverse_demos sbatch train_setup2.sh
-```
-
-## Repeat Individual Steps
-
-| Task | Command |
-| --- | --- |
-| Update cameras only | `python scripts/setup_config.py --cameras-only` |
-| Create missing calibrations using saved ports | `python scripts/setup_config.py --calibration-only` |
-| Recalibrate follower | `bash scripts/calibrate.sh follower` |
-| Recalibrate leader | `bash scripts/calibrate.sh leader` |
-| Teleoperate without cameras | `bash scripts/teleoperate.sh --no-cameras` |
-
-The recalibration commands offer Enter to reuse an existing calibration or `c`
-followed by Enter to redo it.
-
-## Shared and Local Files
-
-- Commit `calibration/follower/` and `calibration/leader/` JSON files for the
-  team's physical arms. Each filename must match its arm ID in `config.env`.
-- Keep `config.env` local; ports and camera indices differ between computers.
-
-Original hardware notes are in [docs/setup-notes.md](docs/setup-notes.md).
-
-## Run Molmo on Oscar
-
-After hardware setup, create the rollout environment on the Mac and copy the
-server files to your Oscar account. Replace `YOUR_ID` with your Oscar username.
+## Offline tests
 
 ```bash
 python3.12 -m venv .venv
-.venv/bin/python -m pip install 'lerobot[core-scripts,feetech,remote]==0.7.0' 'transformers>=5.22,<5.23'
-export OSCAR_LOGIN=YOUR_ID@ssh.ccv.brown.edu
-ssh "$OSCAR_LOGIN" 'mkdir -p ~/lefinal-oscar'
-scp scripts/oscar/{setup.sh,serve.sh,so101.yaml} "$OSCAR_LOGIN:lefinal-oscar/"
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pip check
+python -m pytest -q -rs autotune/tests tests
 ```
 
-Once per installation, run this on an Oscar compute node with internet access
-to install the server and cache the model weights:
+The submitted tests use synthetic inputs, mock model calls and simulated
+hardware. They check scoring, control handoff, calibration geometry, action
+limits, video selection, dataset export and the training split. No API key,
+GPU, recordings or robot are needed. Video encoding uses FFmpeg with H.264
+support. The laptop environment was tested on Apple Silicon macOS.
 
-```bash
-cd ~/lefinal-oscar
-MOLMO_ROOT="/oscar/scratch/$USER/LeFinal/molmoact2" bash setup.sh
-```
+The base environment skips tests that import the external station SDK.
+Pytest lists those skips with `-rs`. See the [station requirements](docs/hardware.md#rua-station-astra-and-vla-control)
+before running the full suite.
 
-On the Mac, set `OSCAR_LOGIN` in each new launcher shell and run
-`bash scripts/oscar/start.sh`. It reuses an active Molmo job or submits a
-one-hour GPU job. Keep that terminal open after it reports ready.
+## Training and physical evaluation
 
-In a second Mac terminal, run `.venv/bin/python scripts/rollout_molmo.py`.
-Check the stand and wrist views in Rerun, then type `/start` to move the arm
-or `/stop` to end the rollout. The default task is “Pick up the red roll of
-tape.” Pass `--task "your instruction"` to change it.
+- **Human demonstrations.** Follow the [FT-1, FT-2 and FT-3 instructions](experiments/human/README.md)
+  for external input formats, dataset checks, the shared Oscar job and checkpoint serving.
+- **Recovery demonstrations.** The [verifier](autotune/judging/verifier.py)
+  checks progress between Molmo windows. The [cleaner](autotune/learning/data/clean.py)
+  trims holds and aligns camera views, state and next-tick commands. The
+  [video reviewer](autotune/judging/video_review.py) selects motion segments.
+  The [exporter](autotune/learning/data/video_export.py) saves LeRobot shards
+  under the original subgoal. See the [calibrated job](experiments/calibrated/README.md)
+  for the fixed split, normalization checks, model revisions and GPU commands.
+- **Physical evaluation.** The [evaluation guide](experiments/benchmark/README.md)
+  maps methods to controller arguments. The optional [robot dependencies](requirements-robot.txt)
+  cover supervised LeRobot rollouts. The Astra harness uses station interfaces
+  removed from current Hebbian RUA releases. Its source is included for review.
+  Running it on hardware requires a validated station integration. No obsolete
+  RUA SDK is bundled or pinned.
 
-For operator-triggered Astra recovery with gripper-current feedback, set
-`OPENAI_API_KEY` in your local environment or `config.env` and launch:
+## Working with the full system
 
-```bash
-.venv/bin/python scripts/rollout_molmo.py --coach without-demo --gripper-feedback current
-```
+1. Follow the [hardware guide](docs/hardware.md) for leader and follower setup.
+   The [Hiwonder environment](environment.yml) is separate from the Python 3.12
+   rollout environment. Calibrate your own arm and cameras before motion.
+   Review the [station configuration](autotune/robot/station/README.md),
+   [camera validation](autotune/robot/sensing/README.md) and
+   [laptop controls and parking](autotune/deploy/laptop/README.md).
+2. For live evaluation, [set up Oscar and the SSH tunnel](docs/hardware.md#run-molmo-on-oscar).
+   Use the [benchmark guide](experiments/benchmark/README.md) to select the runner,
+   checkpoint and task. Astra calls require API access and may send camera images.
+3. To inspect external [recordings](autotune/robot/recording/README.md), set
+   `RUN` to a run directory. Use `python -m autotune.deploy.laptop.process_run "$RUN" --no-verify`
+   for segmentation. With matching saved reviews, use
+   `python -m autotune.learning.data.video_export "$RUN" --cached-only`
+   to export without new Astra calls. See [data processing](autotune/learning/data/README.md).
+4. For the paper's recovery experiment, use the [calibrated job](experiments/calibrated/README.md)
+   with every tenth episode held out. The separate [iterative trainer](autotune/learning/train/README.md)
+   holds out every fifth episode by default. Its [configuration](autotune/config/train.toml)
+   sets a 2% loss tolerance for promoting a checkpoint to [serving](autotune/learning/serve/README.md).
 
-Type `/stuck` to send recent stand and wrist views to Astra. Run logs stay
-under `data/live_red_object/`. The [experiment notes](docs/experiments.md) cover
-the playback-length results, intervention controls, reference video, and gripper feedback modes.
+The submission contains code, configurations, checksums, calibration parameters
+and licenses. All datasets, individual trial logs, recordings, trained weights
+and credentials are external. Recomputing aggregates and passing the offline
+tests do not establish that a new robot run will match the paper.
 
-### Setup-2 step 500 checkpoint
-
-To serve the action expert from training job 10171315, run
-`bash scripts/oscar/start.sh --step500` with `OSCAR_LOGIN` set.
-This uses the launcher installed in `~/lefinal-oscar-step500` on OSCAR
-and forwards the checkpoint's deployment to local port 17449.
-In a second terminal, run:
-
-```bash
-.venv/bin/python scripts/rollout_molmo.py --step500 --no-handoff
-```
-
-The task defaults to “Pick up the red tape roll and place it in the clear bin.”
-Check both camera views and type `/start` when ready.
-
-### Direct controller handoff
-
-Ordinary rollouts start with Molmo and include direct controller handoff. With the Oscar tunnel ready, launch a 60-second run:
-
-```bash
-.venv/bin/python scripts/rollout_molmo.py --duration 60
-```
-
-Set `OPENAI_API_KEY` in the shell or local `config.env` to use Astra.
-Type `/start` to begin with Molmo. Type `/astra` to give Astra direct control
-of the five arm joints and gripper. Type `/molmo` to resume Molmo from a
-fresh observation, or `/stop` to end the session. Switch as often as needed.
-While Molmo is running, type `/stuck` to hold at the next chunk boundary.
-Astra reviews recent stand and wrist views and gripper history, then prints one
-corrective prompt. Molmo executes it for up to 12 chunks before resuming the
-original task. The session clock continues during the request. Each correction
-is saved in its own subdirectory of the run folder.
-The default limit is 30 seconds, including inference waits and controller switches.
-Explicit `--handoff` selects an operator-ended run unless you supply a duration.
-Use `--no-handoff` for the original Molmo playback. Coaching and gripper-feedback
-experiments keep their existing session commands unless you explicitly select a compatible handoff mode.
-
-Astra sees both camera views, the task, measured joint angles and gripper opening.
-Each decision can move each arm joint anywhere within its calibrated range and set
-the gripper to any opening from 0 to 100%. Moves take half a second. The arm holds during inference.
-Astra is instructed to request a hold only when it observes that the task is complete.
-A completion hold or rejected reply leaves Astra selected and the arm holding.
-To retry, switch to Molmo and back. A revoked request can finish in the background
-but its reply is discarded. The next Astra request waits for that call to finish.
-Controller changes and Astra decisions appear in the run's `events.jsonl`.
+Built with [LeRobot](https://github.com/huggingface/lerobot/tree/v0.7.0),
+[MolmoAct2](https://huggingface.co/lerobot/MolmoAct2-SO100_101-LeRobot) and
+[Hebbian Robotics](https://github.com/Hebbian-Robotics/rua) tools
+([license](autotune/licenses/RUA-LICENSE)).

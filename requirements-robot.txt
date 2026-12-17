@@ -1,0 +1,4 @@
+# Optional Python 3.12 dependencies for supervised LeRobot rollouts and camera display.
+-r requirements.txt
+lerobot[core-scripts,feetech,remote]==0.7.0
+rerun-sdk==0.33.1

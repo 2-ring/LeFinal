@@ -61,7 +61,7 @@ lerobot-calibrate \
 Saved to:
 
 ```text
-/Users/rohitchawla/.cache/huggingface/lerobot/calibration/teleoperators/so101_leader/hiwonder_leader_01.json
+~/.cache/huggingface/lerobot/calibration/teleoperators/so101_leader/hiwonder_leader_01.json
 ```
 
 ### 6. Calibrate Follower
@@ -76,7 +76,7 @@ lerobot-calibrate \
 Saved to:
 
 ```text
-/Users/rohitchawla/.cache/huggingface/lerobot/calibration/robots/so101_follower/hiwonder_follower_01.json
+~/.cache/huggingface/lerobot/calibration/robots/so101_follower/hiwonder_follower_01.json
 ```
 
 ### 7. Teleoperation Without Vision

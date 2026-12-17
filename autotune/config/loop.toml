@@ -1,0 +1,58 @@
+# One sub-goal cycle (autotune.loop.cycle): propose -> snapshot -> VLA attempt -> judge -> reset -> Astra demo.
+
+[attempts]
+vla_max_seconds = 15        # active control time per sub-goal, excluding connection and judging
+vla_check_seconds = 3       # hold and verify after each interval
+astra_max_seconds = 180     # shared by all corrective sequences for this sub-goal
+reset_max_seconds = 120     # bound on one Astra object-reset task
+proposer_effort = "low"     # reasoning effort for proposing sub-goals and pointing at objects
+max_same_subgoal_failures = 2  # applies to exhausted cycles, never to individual Astra sequences
+
+[geometry]                  # judging.geometry tolerances (metres)
+above_xy_tolerance_m = 0.03     # "above X": gripper within this of X in the table plane
+above_min_clearance_m = 0.02    # ... and at least this far above X's top
+moved_tolerance_m = 0.03        # an object counts as moved if it is further than this from where it was
+contact_margin = 0.08           # gripper measured this much more open than commanded = jaws stopped on something
+lift_min_m = 0.05               # "lift X": gripper at least this far above X's starting top
+comfortable_hover_m = 0.05      # snapshot warns when the gripper cannot point straight down (<= 15 deg) this far above
+                                # an object's top (URDF estimate; e.g. a 3.5 cm block ~32 cm from the base allows ~4 cm)
+
+[judge]
+judge_with_geometry = false   # VLM judges from images only; measurements are still logged (they misled it when a locate was off)
+
+[reset]
+policy = "none"            # after a failed VLA attempt: "none" = Astra continues from the scene as it is
+                            # (nudged objects stay where they are); "arm" = arm back to the start pose first;
+                            # "full" = arm + objects restored to the snapshot (Astra moves / human help)
+object_tolerance_m = 0.03   # restored objects must be within this of their snapshot positions
+joint_tolerance_rad = 0.05  # restored arm joints must be within this of the snapshot
+reach_min_m = 0.18          # objects outside this band (distance from the base, table plane) need a human
+reach_max_m = 0.38
+
+# Known objects: height above the table (for locating their top centre) and, for targets,
+# the footprint used by "place X on/in Y" (a circle of this radius around Y's centre).
+[objects.purple_block]
+names = ["purple block", "block"]
+height_m = 0.035
+footprint_radius_m = 0.025   # "place X on the purple block" (stacking)
+
+[objects.red_tape]
+names = ["red tape", "red roll of tape", "tape roll", "tape"]
+height_m = 0.03
+
+[objects.green_plate]
+names = ["green plate", "plate"]
+height_m = 0.015
+footprint_radius_m = 0.09
+container = true
+
+[objects.clear_bin]
+names = ["clear plastic bin", "clear bin", "bin"]
+height_m = 0.12
+footprint_radius_m = 0.12
+container = true
+
+[objects.blue_tape]
+names = ["blue tape roll", "blue tape", "blue roll of tape"]
+height_m = 0.025
+footprint_radius_m = 0.035   # the roll's opening: "place X in the blue tape roll"

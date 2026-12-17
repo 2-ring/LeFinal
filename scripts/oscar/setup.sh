@@ -57,6 +57,7 @@ wheel_tag=cp312-cp312-manylinux_2_28_x86_64.whl
 
 "$MOLMO_ROOT/env/bin/python" - "$config_file" <<'PY'
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -69,7 +70,7 @@ converted = snapshot_download(model["repo_or_path"], revision=model["revision"])
 print("LeRobot checkpoint:", converted, flush=True)
 
 # v0.7.0 initializes the original model before loading the converted weights.
-# Cache the upstream main reference, which both saved configs request by default.
+# The calibrated experiment also needs a fixed upstream snapshot for offline jobs.
 policy = json.loads((Path(converted) / "config.json").read_text())
 upstream = snapshot_download(
     policy["checkpoint_path"],
@@ -77,6 +78,9 @@ upstream = snapshot_download(
     ignore_patterns=["*.py", "*.pyc", "__pycache__/*"],
 )
 print("Ai2 checkpoint:", upstream, flush=True)
+if revision := os.environ.get("MOLMO_UPSTREAM_REVISION"):
+    snapshot_download(policy["checkpoint_path"], revision=revision,
+                      ignore_patterns=["*.py", "*.pyc", "__pycache__/*"])
 PY
 
 if [[ ! "$config_file" -ef "$MOLMO_ROOT/so101.yaml" ]]; then

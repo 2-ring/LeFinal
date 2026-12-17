@@ -16,7 +16,10 @@ port=$((24000 + SLURM_JOB_ID % 18000))
 export HF_HUB_CACHE="$MOLMO_ROOT/hub" HF_HUB_OFFLINE=1 PYTHONUNBUFFERED=1
 server=("$MOLMO_ROOT/env/bin/lerobot-policy-server")
 overrides=()
-if [[ ${SLURM_JOB_NAME:-} == lefinal-step250 ]]; then
+if [[ -n ${MOLMO_CHECKPOINT:-} ]]; then
+    checkpoint="$MOLMO_CHECKPOINT"
+    deployment="${MOLMO_DEPLOYMENT:?Set a unique name for this checkpoint}"
+elif [[ ${SLURM_JOB_NAME:-} == lefinal-step250 ]]; then
     checkpoint="/oscar/scratch/$USER/LeFinal/diverse-demos-20261206/runs/10175425/checkpoints/000250/pretrained_model"
     deployment=lefinal-so101-step250
 elif [[ ${SLURM_JOB_NAME:-} == lefinal-step500 ]]; then

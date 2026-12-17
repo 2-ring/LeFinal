@@ -16,7 +16,7 @@ export HF_DATASETS_CACHE="$PWD/hf-datasets" PYTHONUNBUFFERED=1 OMP_NUM_THREADS=2
 dataset_root="${DATASET_ROOT:-$PWD/molmo_setup2}"
 norm_tag="${NORM_TAG:-setup2}"
 checkpoint="allenai/MolmoAct2-SO100_101"
-revision=$(cat "$HF_HUB_CACHE/models--allenai--MolmoAct2-SO100_101/refs/main")
+revision="${MOLMO_UPSTREAM_REVISION:-$(cat "$HF_HUB_CACHE/models--allenai--MolmoAct2-SO100_101/refs/main")}"
 nvidia-smi --query-gpu=name,memory.total --format=csv
 exec srun "$PWD/train-env/bin/python" -c '
 import sys

@@ -84,6 +84,16 @@ class HandoffTest(unittest.TestCase):
             time.sleep(0.002)
         self.assertTrue(condition(), self.errors)
 
+    def test_direct_astra_starts_without_molmo_actions(self):
+        direct = rollout.MeasuredRolloutConfig(handoff=True, astra_only=True)
+        self.strategy.selection = direct.initial_selection
+        self.assertEqual(self.strategy.selection, ("astra", 0))
+        self.assertEqual(rollout.MeasuredRolloutConfig().initial_selection, ("molmo", 0))
+        self.start(lambda *args: move(5))
+        self.wait_for(lambda: self.pose["elbow_flex.pos"] > 0)
+        self.finish()
+        self.engine.notify_observation.assert_not_called()
+
     def test_revoke_pending_reply_then_interrupt_new_move(self):
         entered, release = Event(), Event()
 

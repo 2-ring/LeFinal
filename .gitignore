@@ -3,4 +3,16 @@ config.env
 __pycache__/
 *.pyc
 .DS_Store
-data/
+/data/
+/traces/
+
+/paper/
+.pytest_cache/
+*.mp4
+*.mov
+*.parquet
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.zip

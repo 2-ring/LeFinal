@@ -6,7 +6,7 @@ Basic MolmoAct2 approached the roll with both playback lengths. Across six compl
 
 In the closest 16-target trial, the fingertips reached the near rim in the wrist view. In the closest 8-target trial, they aligned with the roll opening. In both, the commanded gripper opening barely changed near the tape. The clearest baseline finding is that Molmo could approach the tape with either setting, while a secure grasp remained the limiting step.
 
-[Trial counts](experiment-runs.csv)
+These preliminary trials are separate from the [six-task benchmark](../experiments/benchmark/README.md).
 
 ## Astra coaching at a human-flagged stall
 

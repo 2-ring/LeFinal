@@ -1,0 +1,19 @@
+# The robot body: RUA station and cameras (read by autotune/deploy/laptop/station.sh and autotune.robot).
+
+[station]
+url = "http://127.0.0.1:8792"
+work_dir = "/tmp/autotune-rua"   # absolute and short: RUA puts a Unix socket here (path limit 108 chars); holds traces + station log
+profile = "autotune/robot/station/so101.toml"
+
+[cameras]
+# name = V4L2 device (by-id paths survive re-plugging). cam0/cam1 order for policies: stand, wrist.
+stand = "/dev/v4l/by-id/usb-icSpring_icspring_camera_202404160005-video-index0"
+wrist = "/dev/v4l/by-id/usb-icSpring_icspring_camera-video-index0"
+
+[camera_settings]
+wrist_fps = 15                      # V4L2 on Linux, AVFoundation on macOS
+
+[macos]
+# USB IDs and follower port live in the laptop's config.env.
+wrist_width = 640
+wrist_height = 480

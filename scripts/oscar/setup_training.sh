@@ -3,6 +3,7 @@
 set -euo pipefail
 root="/oscar/scratch/$USER/LeFinal/molmoact2"
 uv="$root/bootstrap/bin/uv"
+if [[ ! -x "$uv" ]]; then uv=$(command -v uv); fi
 export UV_CACHE_DIR="$HOME/scratch/lefinal-cache/uv"
 "$uv" venv --allow-existing --python "$root/env/bin/python" train-env
 site=$(train-env/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')

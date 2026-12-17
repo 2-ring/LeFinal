@@ -1,0 +1,21 @@
+# Python 3.12 for recorded data, inference clients and offline tests. GPU jobs use scripts/oscar/.
+lerobot[dataset,remote]==0.7.0
+transformers==5.22.2
+torch==2.15.0
+torchvision==0.29.2
+torchcodec==0.17.0 ; (sys_platform == "darwin" and platform_machine == "arm64") or sys_platform == "linux"
+openai==3.66.0
+pydantic==2.14.4
+python-dotenv==1.2.4
+numpy==2.2.6
+scipy==1.18.1
+opencv-python-headless==4.13.0.92
+pillow==13.0.0
+pandas==2.3.3
+pyarrow==26.0.1
+datasets==5.2.0
+av==15.1.0
+pytest==9.0.2
+
+# Avoid the ResourceTracker shutdown error on CPython 3.12.0.
+multiprocess==0.70.16

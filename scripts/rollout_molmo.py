@@ -106,16 +106,23 @@ class MeasuredRolloutConfig(BaseStrategyConfig):
     """Record each successful command, optionally alternating inference and motion."""
 
     handoff: bool = False
+    astra_only: bool = False
     sequential: bool = False
     demo_video: str | None = None
     coach: str | None = None
     gripper_feedback: str | None = None
+
+    @property
+    def initial_selection(self):
+        return ("astra" if self.astra_only else "molmo", 0)
 
 
 class HandoffSession(InteractiveSession):
     def __init__(self, strategy, ctx):
         super().__init__(strategy, ctx)
         self.strategy = strategy
+        if ctx.runtime.cfg.strategy.astra_only:
+            return
         self._commands["stuck"] = (self.flag_stall, "", "ask Astra for a corrective Molmo prompt")
         for name in ("astra", "molmo"):
             self._commands[name] = (self.select, "", f"give {name} direct control")
@@ -182,7 +189,7 @@ class CoachSession(InteractiveSession):
 
 class MeasuredRollout(BaseStrategy):
     def setup(self, ctx):
-        self.selection = ("molmo", 0)
+        self.selection = ctx.runtime.cfg.strategy.initial_selection
         self.astra = AstraControl()
         self.stall = Event()
         self.stall_lock = Lock()
@@ -394,7 +401,8 @@ class MeasuredRollout(BaseStrategy):
             trial = dict(condition=coach or f"molmo-{mode}", task=ctx.policy.inference.task,
                          gripper_feedback=mode, recovery_chunks=RECOVERY_CHUNKS)
             if handoff:
-                trial = dict(condition="handoff", task=ctx.policy.inference.task, model=astra_coach.MODEL,
+                trial = dict(condition="direct-astra" if ctx.runtime.cfg.strategy.astra_only else "handoff",
+                             task=ctx.policy.inference.task, model=astra_coach.MODEL,
                              gripper_feedback=mode, duration_s=ctx.runtime.cfg.duration or None)
             if coach:
                 trial.update(model=astra_coach.MODEL, corrected_chunks=RECOVERY_CHUNKS)
@@ -436,7 +444,7 @@ class MeasuredRollout(BaseStrategy):
             ):
                 with self.stall_lock:
                     self.stall.clear()
-                    self.selection = ("molmo", 0)
+                    self.selection = ctx.runtime.cfg.strategy.initial_selection
                     self.recording = recording
                 try:
                     if handoff:
@@ -476,7 +484,7 @@ class MeasuredRollout(BaseStrategy):
 DEFAULT_TASK = "Pick up the red roll of tape."
 
 
-def rollout_config(task=DEFAULT_TASK, *, step500=False, step250=False, handoff=False, duration=None, sequential=False, coach=None, gripper_feedback=None, demo_video=None):
+def rollout_config(task=DEFAULT_TASK, *, step500=False, step250=False, handoff=False, astra_only=False, duration=None, sequential=False, coach=None, gripper_feedback=None, demo_video=None):
     settings = (ROOT / "config.env").read_text()
     cameras = {}
     for name, specification in configured_cameras(settings).items():
@@ -491,7 +499,8 @@ def rollout_config(task=DEFAULT_TASK, *, step500=False, step250=False, handoff=F
     elif step500:
         port, deployment = 17449, "lefinal-so101-step500"
     return RolloutConfig(
-        strategy=MeasuredRolloutConfig(handoff=handoff, sequential=handoff or sequential or bool(coach or gripper_feedback),
+        strategy=MeasuredRolloutConfig(handoff=handoff, astra_only=astra_only,
+                                       sequential=handoff or sequential or bool(coach or gripper_feedback),
                                        coach=coach, gripper_feedback=gripper_feedback, demo_video=demo_video),
         robot=SO101FollowerConfig(
             port=read_value(settings, "FOLLOWER_PORT"),
@@ -503,7 +512,7 @@ def rollout_config(task=DEFAULT_TASK, *, step500=False, step250=False, handoff=F
         ),
         inference=RemoteInferenceConfig(
             endpoint=os.environ.get("MOLMO_ENDPOINT", f"tcp/127.0.0.1:{port}"),
-            deployment=deployment,
+            deployment=os.environ.get("MOLMO_DEPLOYMENT", deployment),
             semantics="so101-degrees-gripper-percent-v1",
             encoding="jpeg",
         ),
@@ -523,6 +532,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--handoff", action=argparse.BooleanOptionalAction, default=None,
                         help="Enable direct /astra and /molmo control (default for ordinary rollouts)")
+    parser.add_argument("--astra-only", action="store_true", help="Start with direct Astra joint control and disable switching")
     parser.add_argument("--duration", type=float, help="Wall-clock seconds (default: 30, or operator-ended with explicit --handoff)")
     checkpoints = parser.add_mutually_exclusive_group()
     checkpoints.add_argument("--step250", action="store_true", help="Use the 25-demo step 250 checkpoint")
@@ -537,6 +547,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.duration is not None and (not math.isfinite(args.duration) or args.duration <= 0):
         parser.error("--duration must be a finite positive number")
+    if args.astra_only:
+        if args.handoff is not None or args.coach != "off" or args.gripper_feedback != "off":
+            parser.error("--astra-only cannot be combined with handoff, coaching or gripper feedback")
+        if not astra_coach.api_key():
+            parser.error("--astra-only requires OPENAI_API_KEY")
     if args.handoff and args.coach != "off":
         parser.error("Choose --handoff for direct control or --coach for the /stuck recovery experiment")
     if args.handoff and not astra_coach.api_key():
@@ -559,12 +574,14 @@ if __name__ == "__main__":
         parser.error("--coach with-demo requires the default task for the pickup reference")
     handoff = args.handoff if args.handoff is not None else not (coach or feedback)
     duration = 30 if args.duration is None and args.handoff is None else args.duration
-    config = rollout_config(args.task.strip(), step500=args.step500, step250=args.step250, handoff=handoff, duration=duration, sequential=args.sequential, coach=coach, gripper_feedback=feedback, demo_video=args.demo_video)
+    config = rollout_config(args.task.strip(), step500=args.step500, step250=args.step250, handoff=handoff, astra_only=args.astra_only, duration=duration, sequential=args.sequential, coach=coach, gripper_feedback=feedback, demo_video=args.demo_video)
     print(f"Task: {config.task}", flush=True)
     print(f"Molmo gripper feedback: {args.gripper_feedback} | Astra coaching: {args.coach}", flush=True)
     if coach:
         print("Type /stuck during a run to send stand and wrist views to Astra.", flush=True)
-    if handoff:
+    if args.astra_only:
+        print("Direct Astra control. Use /start to begin and /stop to end.", flush=True)
+    elif handoff:
         print("Use /stuck for a corrective Molmo prompt, /astra or /molmo to switch control, /stop to end.", flush=True)
     duration_label = f"{config.duration}s" if config.duration else "operator-ended"
     print(f"Duration: {duration_label} | Max relative target: {config.robot.max_relative_target}", flush=True)
